@@ -1,11 +1,12 @@
 # 7 Batch processing
 
-***Batch processing*** changes, moves or deletes many records in a single operation – for example:
+***Batch processing*** changes, moves or deletes many records in a single operation or regenerates their thumbnails – for example:
 
 - assign a new category to all products of a series,
 - deactivate all news items from last year or move them to the archive,
 - set an expiry date for all job advertisements of a department,
-- lock all articles by a certain author.
+- lock all articles by a certain author,
+- regenerate the thumbnails of the products of a series after a converter has changed.
 
 You reach batch processing from the record list via the menu ![more_vert](../_/more_vert.svg) →
 “Batch processing”. The function requires the matching permission of your user group.
@@ -63,11 +64,22 @@ After a confirmation prompt, all records in the scope are deleted – as with si
 into the [trash](./05-editing-records.md#trash). There, each record appears individually and can be
 restored one by one.
 
+### Regenerate thumbnails
+
+After a confirmation prompt, camindo CMS regenerates the ***thumbnails*** of all records in the scope
+from their uploaded files – just as when saving. This is useful when the settings of a converter
+have changed and you do not want to regenerate the whole area. A stored
+[image crop](./05-editing-records.md#editing-images) is kept; videos are processed in the
+background as usual.
+
+The function only appears in areas with thumbnail fields and requires the right to edit the
+records. A record that is currently being edited is skipped and listed in the result.
+
 ## Options
 
 | Option | Effect |
 |---|---|
-| “Simulation” | Check only: each record goes through the input validation, but nothing is changed. This shows in advance which records would fail – for example because of a required field |
+| “Simulation” | Check only: each record goes through the input validation, but nothing is changed. This shows in advance which records would fail – for example because of a required field. For deleting and for thumbnails, only the rights and the edit lock are checked |
 | “Run as background process” | You continue working straight away; the result arrives as an internal message in your inbox. From 200 records (default setting) batch processing always runs in the background – the option cannot be unticked then |
 
 ## The result

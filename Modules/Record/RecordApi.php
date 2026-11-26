@@ -755,12 +755,12 @@ class RecordApi
     // record.batch
 
     /**
-     * Batch processing: change, move or delete (trash) many records of an area at once -
+     * Batch processing: change, move, delete (trash) or regenerate the thumbnails of many records of an area at once -
      * per record the same path as individually (RecordBatch). Requires the additional right "batch processing". The full text
      * is rebuilt by the scheduler task fulltext (scheduler.create).
      *
      * @param int    $areaId        area
-     * @param string $mode          edit | move | delete
+     * @param string $mode          edit | move | delete | thumbnails
      * @param array  $ids           these records (scope, alternative to filter or all)
      * @param array  $filter        filter as record.search (scope)
      * @param array  $filterop      operators for filter
@@ -817,6 +817,9 @@ class RecordApi
             if (!$fields) throw new ApiException(ApiException::INVALID_PARAM, $this->cms->snippet('record.error_batch_no_fields'));
             $job += ['fields' => $fields, 'data' => $input['data'], 'stored' => $input['stored'], 'relations' => $input['relations'],
                 'files' => $input['files'], 'files_dir' => $input['tmp_dir'], 'prehashed' => []];
+        }
+        elseif ($mode === 'thumbnails' && !$batch->hasThumbnailFields($areaId)) {
+            throw new ApiException(ApiException::INVALID_PARAM, $this->cms->snippet('record.error_batch_no_thumbnails'));
         }
         elseif ($mode === 'move') {
             [$sourceFields, $targetFields] = $this->moveFieldSets($areaId, $targetAreaId);

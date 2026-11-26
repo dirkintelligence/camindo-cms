@@ -202,7 +202,9 @@ Platzhalterbild.
 Ändern Sie die Einstellungen eines Konverters oder fügen Sie einem Bereich ein neues
 Thumbnail-Feld hinzu, gilt das zunächst nur für neue Uploads. Für den Bestand erzeugt
 „Werkzeuge“ → „Daten“ → „Thumbnails neu erzeugen“ die Versionen aller Datensätze eines
-Bereichs neu – bei vielen Datensätzen im Hintergrund.
+Bereichs neu – bei vielen Datensätzen im Hintergrund. Nur einen Teil der Datensätze, etwa
+ein Suchergebnis, erfassen Sie mit der Funktion „Thumbnails neu erzeugen“ der
+[Stapelverarbeitung](../editors/07-stapelverarbeitung.md#thumbnails-neu-erzeugen).
 
 ## Upload-Felder
 

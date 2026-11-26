@@ -1,7 +1,7 @@
 <?php
 /**
  * Batch processing of records: change one field in many records, move many
- * records to another area, delete them or rebuild their full text.
+ * records to another area, delete them or regenerate their thumbnails.
  *
  * This is the WORK; the mask for it is RecordBackendBatch (record_batch.php), the
  * background process Core/cron/record_batch.php. Both call run() - in the background
@@ -10,7 +10,7 @@
  *
  * THE JOB
  * --------------------
- *     mode            'edit' | 'move' | 'delete'
+ *     mode            'edit' | 'move' | 'delete' | 'thumbnails'
  *     area_id         area of the records
  *     ids             record_ids (productive), determined by collectIds()
  *     simulate        true: check, change nothing (see below)
@@ -58,6 +58,10 @@
  *     move    rights, lock -> MoveTrait::moveToArea() - children, mapping,
  *             check in the target area
  *     delete  rights, lock -> Record::delete() (soft delete incl. hooks)
+ *     thumbnails  edit right, lock -> Record::regenerateThumbnails(): the same
+ *             generation as the tool Tools -> Data -> "Regenerate thumbnails"
+ *             (ToolThumbnails), only for the records of the scope. Only for areas
+ *             with a thumbnail field (hasThumbnailFields())
  *
  * TREE FIELDS (edit)
  * --------------------
@@ -88,7 +92,7 @@
  * cancel(). When moving, the same within moveToArea($simulate): the
  * prepared working copy is only saved with stayTemporary and afterwards discarded
  * together with its copied files.
- * Deleting only checks the edit lock. Nothing is changed in any case;
+ * Deleting and thumbnails only check rights and the edit lock. Nothing is changed in any case;
  * the error messages come back per record, just as in a real run.
  *
  * RESULT
@@ -124,7 +128,7 @@ use Camindo\Core\Modules\Messaging\Message;
 
 class RecordBatch {
 
-    public const MODES = ['edit', 'move', 'delete'];
+    public const MODES = ['edit', 'move', 'delete', 'thumbnails'];
 
     /** Type identifier of the background process (table `bgproc`) */
     public const TYPE = 'batch';
@@ -135,6 +139,9 @@ class RecordBatch {
     /** Tree fields of the running job (_treePlan()) and the last moved record */
     private ?array $tree = null;
     private int $treePrevious = 0;
+
+    /** thumbnails: virtual schema of the area of the running job */
+    private array $thumbnailSchema = [];
 
     public function __construct(
         private Config $config,
@@ -237,6 +244,17 @@ class RecordBatch {
             'sort'       => $sort,
             'order'      => $order,
         ];
+    }
+
+    /**
+     * Does the area have a thumbnail field (mode 'thumbnails')?
+     */
+    public function hasThumbnailFields(int $areaId): bool
+    {
+        foreach ($this->record->virtualSchema($areaId, false) as $colDef) {
+            if ((string)($colDef['type'] ?? '') === 'file' && (string)($colDef['display_type'] ?? '') === 'thumbnail') return true;
+        }
+        return false;
     }
 
     /**
@@ -504,6 +522,15 @@ class RecordBatch {
             $result['errors'][0] = ['messages' => ["invalid mode \"{$mode}\""]];
             return $result;
         }
+        if ($mode === 'thumbnails') {
+            $areaId = (int)($job['area_id'] ?? 0);
+            if (!$this->hasThumbnailFields($areaId)) {
+                $result['failed'] = $result['total'];
+                $result['errors'][0] = ['messages' => [$this->cms->snippet('record.error_batch_no_thumbnails')]];
+                return $result;
+            }
+            $this->thumbnailSchema = $this->record->virtualSchema($areaId, false);
+        }
 
         // tree fields: in the current order, one after the other (TREE FIELDS)
         $this->tree = ($mode === 'edit') ? $this->_treePlan($job) : null;
@@ -521,6 +548,7 @@ class RecordBatch {
                     'edit'   => $this->_editOne($id, $job),
                     'move'   => $this->_moveOne($id, $job),
                     'delete' => $this->_deleteOne($id, $job),
+                    'thumbnails' => $this->_thumbnailsOne($id, $job),
                 };
             } catch (\Throwable $e) {
                 $this->cms->error($e->getMessage());
@@ -537,6 +565,7 @@ class RecordBatch {
         }
         $this->cms->errorsReset();
         $this->tree = null;
+        $this->thumbnailSchema = [];
         if ($mode === 'edit') $this->cleanupJob($job);
         return $result;
     }
@@ -714,6 +743,22 @@ class RecordBatch {
         if (!$this->service->loadForChange($id, 'delete', $areaId)) return false;
         if (!empty($job['simulate'])) return true;
         return $this->service->delete($id) !== null;
+    }
+
+    /**
+     * thumbnails: regenerate the thumbnails of ONE record from its source files
+     * (Record::regenerateThumbnails(), as ToolThumbnails::run()). Needs the edit right;
+     * a record being edited is skipped - its check-in would bring back the old
+     * thumbnails of the working copy. Simulation: only the checks.
+     */
+    private function _thumbnailsOne(int $id, array $job): bool
+    {
+        $areaId = (int)($job['area_id'] ?? 0);
+        if (!$this->service->loadForChange($id, 'edit', $areaId)) return false;
+        if (!empty($job['simulate'])) return true;
+        $this->record->clearRecordCache();
+        $this->record->regenerateThumbnails($id, $this->thumbnailSchema);
+        return true;
     }
 
     // ====================

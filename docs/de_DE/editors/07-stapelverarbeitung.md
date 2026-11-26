@@ -1,12 +1,13 @@
 # 7 Stapelverarbeitung
 
 Mit der ***Stapelverarbeitung*** ändern, verschieben oder löschen Sie viele Datensätze
-in einem Arbeitsgang – zum Beispiel:
+in einem Arbeitsgang oder erzeugen ihre Thumbnails neu – zum Beispiel:
 
 - allen Produkten einer Serie eine neue Kategorie zuweisen,
 - alle Meldungen des Vorjahres deaktivieren oder ins Archiv verschieben,
 - ein Ablaufdatum für alle Stellenanzeigen einer Abteilung setzen,
-- alle Artikel eines bestimmten Autors sperren.
+- alle Artikel eines bestimmten Autors sperren,
+- die Thumbnails der Produkte einer Serie neu erzeugen, nachdem sich ein Konverter geändert hat.
 
 Die Stapelverarbeitung erreichen Sie in der Datensatzliste über das Menü
 ![more_vert](../_/more_vert.svg) → „Stapelverarbeitung“. Die Funktion erfordert das
@@ -69,11 +70,23 @@ Nach einer Rückfrage werden alle Datensätze des Umfangs gelöscht – wie beim
 einzelnen Löschen zunächst in den [Papierkorb](./05-datensaetze-bearbeiten.md#papierkorb).
 Dort erscheint jeder Datensatz einzeln und lässt sich einzeln wiederherstellen.
 
+### Thumbnails neu erzeugen
+
+Nach einer Rückfrage erzeugt camindo CMS die ***Thumbnails*** aller Datensätze des Umfangs
+neu aus ihren hochgeladenen Dateien – so wie beim Speichern. Das ist nützlich, wenn sich die
+Einstellungen eines Konverters geändert haben und Sie nicht gleich den ganzen Bereich neu
+erzeugen wollen. Ein gespeicherter [Bildausschnitt](./05-datensaetze-bearbeiten.md#bilder-bearbeiten)
+bleibt erhalten; Videos laufen wie gewohnt im Hintergrund.
+
+Die Funktion erscheint nur in Bereichen mit Thumbnail-Feldern und erfordert das Recht,
+die Datensätze zu bearbeiten. Ein Datensatz, der gerade bearbeitet wird, wird übersprungen
+und im Ergebnis aufgeführt.
+
 ## Optionen
 
 | Option | Wirkung |
 |---|---|
-| „Simulation“ | Nur prüfen: Jeder Datensatz durchläuft die Eingabeprüfung, geändert wird nichts. So sehen Sie vorab, welche Datensätze scheitern würden – etwa an einem Pflichtfeld |
+| „Simulation“ | Nur prüfen: Jeder Datensatz durchläuft die Eingabeprüfung, geändert wird nichts. So sehen Sie vorab, welche Datensätze scheitern würden – etwa an einem Pflichtfeld. Beim Löschen und bei den Thumbnails werden nur Rechte und Bearbeitungssperre geprüft |
 | „Als Hintergrundprozess ausführen“ | Sie arbeiten sofort weiter; das Ergebnis kommt als interne Nachricht in Ihren Posteingang. Ab 200 Datensätzen (Voreinstellung) läuft die Stapelverarbeitung immer im Hintergrund – die Option lässt sich dann nicht abwählen |
 
 ## Das Ergebnis

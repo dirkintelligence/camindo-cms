@@ -20,7 +20,8 @@
  * --------------------
  *     ''        choose scope and function. Scope: the last search result (if
  *               the list was filtered, preselected) or all records of the
- *               area. Function: Edit, Move, Delete. (The full text is rebuilt
+ *               area. Function: Edit, Move, Delete, Regenerate thumbnails (only
+ *               for areas with a thumbnail field). (The full text is rebuilt
  *               by the scheduler task "Rebuild full text", see
  *               SchedulerRunner::runFulltext().)
  *     select    the mask for the function:
@@ -41,6 +42,7 @@
  *                 move    choose the target area, then the field mapping as in
  *                         moving a single record (RecordBackendMove)
  *                 delete  confirmation
+ *                 thumbnails  confirmation
  *               In addition the options simulation and background (from
  *               admin.mass_delete_threshold records fixed, see RecordBatch).
  *     run       execute. In the request: result with the error messages per record
@@ -167,6 +169,7 @@ class RecordBackendBatch extends RecordBackendEdit {
                 'edit'   => $this->_batchEditForm(),
                 'move'   => $this->_batchMoveForm(),
                 'delete' => $this->_batchDeleteForm(),
+                'thumbnails' => $this->_batchThumbnailsForm(),
             };
             echo $this->backend->template('container_footer');
             return;
@@ -202,6 +205,8 @@ class RecordBackendBatch extends RecordBackendEdit {
         echo '<form action="Record/record_batch.php" method="post">';
         $this->backend->formInit('record.record_batch_scope_form', [
             '{scope}' => $scopeHtml,
+            '{mode_thumbnails}' => $this->batch->hasThumbnailFields($this->areaId)
+                ? $this->backend->template('record.batch_mode_thumbnails') : '',
         ]);
         $this->_batchHidden('select');
         echo $this->backend->form('record.form_batch_next_close');
@@ -432,6 +437,31 @@ class RecordBackendBatch extends RecordBackendEdit {
             '{cancel}' => 'cApp.layers.close()',
             '{icon}' => 'delete',
             '{label}' => '{#button_delete}',
+        ]);
+        echo '</form>';
+    }
+
+    /**
+     * thumbnails: confirmation.
+     */
+    private function _batchThumbnailsForm(): void
+    {
+        if (!$this->batch->hasThumbnailFields($this->areaId)) {
+            $this->cms->error($this->cms->snippet('record.error_batch_no_thumbnails'));
+            $this->errors();
+            echo $this->backend->template('record.form_batch_cancel');
+            return;
+        }
+        echo '<form action="Record/record_batch.php" method="post">';
+        $this->backend->formInit('record.record_batch_thumbnails_form', [
+            '{text}' => $this->cms->snippet('record.alert_batch_thumbnails', ['count' => $this->count]),
+        ]);
+        $this->_batchHidden('run');
+        echo $this->backend->form('record.form_batch_run', [
+            '{options}' => $this->_batchOptions(),
+            '{cancel}' => 'cApp.layers.close()',
+            '{icon}' => 'autorenew',
+            '{label}' => '{#tools.button_thumbnails_run}',
         ]);
         echo '</form>';
     }

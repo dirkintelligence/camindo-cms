@@ -192,7 +192,9 @@ shows a placeholder image.
 
 If you change the settings of a converter or add a new thumbnail field to an area, this initially
 applies only to new uploads. For the existing content, “Tools” → “Data” → “Regenerate thumbnails”
-recreates the versions of all records of an area – in the background for many records.
+recreates the versions of all records of an area – in the background for many records. To cover
+only some records, such as a search result, use the function “Regenerate thumbnails” of
+[batch processing](../editors/07-batch-processing.md#regenerate-thumbnails).
 
 ## Upload fields
 
