@@ -64,8 +64,10 @@ class WatermarkBackend {
 
         $watermark = $this->watermark;
         if (!$watermark->available($problem)) {
-            $note = $watermark->binary() === '' ? 'note_not_configured' : 'note_not_usable';
-            echo $this->backend->template('alert_warning', ['{text}' => '{#watermark.' . $note . '}']);
+            $text = $watermark->binary() === ''
+                ? '{#watermark.note_not_configured}'
+                : '{#watermark.problem_' . $problem . '} {#watermark.note_not_usable}';
+            echo $this->backend->template('alert_warning', ['{text}' => $text]);
             echo $this->backend->template('container_footer');
             return;
         }

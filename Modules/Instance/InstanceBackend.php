@@ -712,11 +712,15 @@ class InstanceBackend {
             'name' => 'details.watermark_code',
             'value' => (string)($details['watermark_code'] ?? ''),
         ]);
+        // the cause (watermark.problem_*) comes first, then the consequence
         $watermarkNote = '';
-        if ($this->watermark->binary() === '') $watermarkNote = 'instance.note_watermark_off';
-        elseif (!$this->watermark->available()) $watermarkNote = 'instance.note_watermark_broken';
+        if ($this->watermark->binary() === '') {
+            $watermarkNote = '{#instance.note_watermark_off}';
+        } elseif (!$this->watermark->available($problem)) {
+            $watermarkNote = '{#watermark.problem_' . $problem . '} {#instance.note_watermark_broken}';
+        }
         $this->backend->formReplace('{watermark_note}', $watermarkNote === ''
-            ? '' : $this->backend->template('alert_warning', ['{text}' => '{#' . $watermarkNote . '}']));
+            ? '' : $this->backend->template('alert_warning', ['{text}' => $watermarkNote]));
 
         // start page
         // --------------------
