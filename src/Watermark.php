@@ -19,12 +19,22 @@
  * Configuration (.camindo.php):
  *
  *     paths.watermark            the program ('' = function off: files stay unmarked;
- *                                configured but not usable: saving such files fails)
+ *                                configured but not usable: files are saved unmarked,
+ *                                with a warning)
  *     paths.watermark_key_file   secret key, created by "camindo.php watermark key"
  *
  * The key decides whether a watermark can be read at all: with another key
  * the detection finds nothing. Never replace it while marked images are in
  * circulation - keep the old one for checking.
+ *
+ *     paths.watermark_threads    CPU cores of the program (GOMAXPROCS, default 1)
+ *
+ * Threads: the program is written in Go, which by default starts up to one thread
+ * per CPU core and more. On hosts with many cores and a per-user process limit
+ * (shared hosting: "failed to create new OS thread") that breaks the run, and with a
+ * CPU quota more threads are even slower - so every call gets
+ * GOMAXPROCS=paths.watermark_threads (an existing GOMAXPROCS in the environment
+ * is kept, see env()).
  *
  * Formats: JPEG and PNG directly; WebP over a lossless intermediate step
  * with ImageMagick (if installed). Other formats (GIF, SVG, AVIF, TIFF …) stay
@@ -415,7 +425,7 @@ class Watermark {
     protected function supportsNamespace(string $binary): bool
     {
         if (!isset($this->namespaceSupport[$binary])) {
-            $exit = $this->execute->execute([$binary, 'help'], $stdout, $stderr, 10);
+            $exit = $this->execute->execute([$binary, 'help'], $stdout, $stderr, 10, $this->env());
             $this->namespaceSupport[$binary] = $exit === 0 && str_contains((string)$stdout . (string)$stderr, '-namespace');
         }
         return $this->namespaceSupport[$binary];
@@ -426,8 +436,19 @@ class Watermark {
     {
         $binary = $this->binary();
         if ($binary === '' || !is_executable($binary)) return null;
-        $exit = $this->execute->execute([$binary, 'version'], $stdout, $stderr, 10);
+        $exit = $this->execute->execute([$binary, 'version'], $stdout, $stderr, 10, $this->env());
         return $exit === 0 ? trim((string)$stdout) : null;
+    }
+
+    /**
+     * Environment of the program: limit the Go runtime to paths.watermark_threads
+     * cores (default 1), unless GOMAXPROCS is set already.
+     */
+    protected function env(): array
+    {
+        if (getenv('GOMAXPROCS') !== false) return [];
+        $threads = max(1, (int)($this->config->get('paths.watermark_threads') ?? 1));
+        return ['GOMAXPROCS' => (string)$threads];
     }
 
     /**
@@ -437,7 +458,7 @@ class Watermark {
      */
     protected function run(array $command, ?string &$error, array $okCodes = [0]): ?array
     {
-        $exit = $this->execute->execute($command, $stdout, $stderr, self::TIMEOUT);
+        $exit = $this->execute->execute($command, $stdout, $stderr, self::TIMEOUT, $this->env());
         $json = json_decode(trim((string)$stdout), true);
         if (!in_array($exit, $okCodes, true) || !is_array($json)) {
             $error = trim((string)$stderr) ?: (is_array($json) ? (string)($json['error'] ?? '') : '') ?: 'exit code ' . $exit;

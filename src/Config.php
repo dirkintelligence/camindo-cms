@@ -711,6 +711,14 @@ class Config {
                     marked images are in circulation)
                 */
                 'watermark_key_file' => $corDir . '/.camindo-watermark.key',
+                /*
+                    CPU cores the watermark program may use (GOMAXPROCS). 1 suits shared
+                    hosting: there the host throttles the CPU per customer, and Go would
+                    otherwise start a thread per core of the machine - beyond the process
+                    limit ("failed to create new OS thread"). On an own server with free
+                    cores a higher value makes it faster
+                */
+                'watermark_threads' => 1,
             ],
             'permissions' => [
                 /*
