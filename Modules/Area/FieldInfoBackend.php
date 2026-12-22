@@ -141,6 +141,11 @@ class FieldInfoBackend extends FieldBackend {
             $this->backend->infoAdd($this->field, 'visibility_' . $vType, $data['visibility_' . $vType] ? $yes : $no, ['html']);
         }
 
+        // personal data (text and upload fields)
+        if (Field::personalAllowed($type, (string)$displayType) && empty($data['meta'])) {
+            $this->backend->infoAdd($this->field, 'details.personal', Field::isPersonal($data) ? $yes : $no, ['html']);
+        }
+
         // default
         $defaultValue = $this->cms->_nl2br(htmlspecialchars($data['default'] ?? ''));
         $this->backend->infoAdd($this->field, 'default', $defaultValue, ['html', 'ifnotempty']);

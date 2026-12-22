@@ -256,6 +256,26 @@ Inhalten als Einheit: Beide werden gemeinsam gespeichert. Schlägt ein Inhalt fe
 Enthält ein Text bei mehreren Inhalten selbst die Zeichenfolge ` | ` oder passt die
 Anzahl der Werte nicht, wird der Datensatz mit einer Meldung übergangen.
 
+### Import mit dem Assistenten
+
+Mit dem Zusatzmodul KI-Assistent geht es auch im Chat: Hängen Sie die Datei an (CSV, XML,
+DOCX oder ZIP) und schreiben Sie etwa „Importiere das in den Bereich Artikel“. Der
+Assistent
+
+1. stellt die Datei bereit und sieht sich ihre Spalten an – ohne Werte,
+2. schlägt die Zuordnung der Spalten zu den Feldern vor und kann sich Beispielzeilen
+   ***nach*** der Zuordnung zeigen lassen; Spalten, die nicht importiert werden, und
+   Spalten mit verschlüsseltem oder personenbezogenem Zielfeld sieht er dabei nur als
+   Platzhalter,
+3. macht einen ***Probelauf*** (neu, geändert, übersprungen) und importiert erst, wenn Sie
+   bestätigen – mit denselben Modi und Rechten wie in der Maske.
+
+Die Werte prüft camindo CMS wie immer erst beim Import; der Assistent nennt danach die
+Zeilen mit Fehlern. Große Importe laufen im Hintergrund. Im Änderungsverlauf tragen die
+importierten Datensätze die Herkunft `llm-import`. Importe mit Strukturen (Bereiche,
+Felder, Templates aus einer XML-Sicherung) darf auch über den Assistenten nur ein
+Superuser.
+
 ## Medien-Import
 
 Mit dem Medien-Import machen Sie aus einer Sammlung von Dateien viele Datensätze in

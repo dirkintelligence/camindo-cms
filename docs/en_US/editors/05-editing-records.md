@@ -289,6 +289,12 @@ remains until you sign out or it expires. If someone else is editing the record,
 can lift the lock – they can then no longer save their changes. If you still have the record open in an
 input form yourself, save or close it first.
 
+With the add-on module ***AI assistant*** both also work in the chat, say “Rotate the image of
+record 12 and crop it to the motif”. The assistant looks at the image for that and suggests the
+editing; the confirmation shows ***before and after*** as a small preview, only “Allow” saves.
+The same rights and locks apply as here. The assistant neither sees nor edits images from fields
+marked “Contains personal data”.
+
 ### Relations
 
 Relation fields connect the record with records from other areas – an article with its author, its keywords or

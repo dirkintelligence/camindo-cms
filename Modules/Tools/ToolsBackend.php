@@ -200,7 +200,7 @@ class ToolsBackend {
         if ((string)($_REQUEST['function'] ?? '') === 'run' && $this->backend->requirePost()) {
             $result = $this->toolDatabase->purgeTrash($days);
             $report = $this->_purgeAlert(
-                $this->cms->snippet('tools.trash_summary', ['records' => $result['record'], 'fields' => $result['field'], 'areas' => $result['area']]),
+                $this->cms->snippet('tools.trash_summary', ['records' => $result['record'], 'fields' => $result['field'], 'templates' => $result['template'], 'areas' => $result['area']]),
                 $result['errors']
             );
         }

@@ -320,6 +320,18 @@ and cannot be sorted meaningfully. In the CSV export, they appear in plain text.
 You choose the type when creating the field or convert an existing text field later
 (see [Changing the type](#changing-the-type)).
 
+## Personal data
+
+Text and upload fields have the switch ***“Contains personal data”***. Set it for fields
+whose content may concern people without being encrypted – for example comments of website
+visitors, contact persons in articles or photos of people. File versions (thumbnails) take
+over the setting of their upload field.
+
+The switch changes nothing about storage or output. It is a marking for tools that pass
+contents on to third parties – for example for the ***AI assistant***, which is not to send
+such contents to the provider of an external language model. Encrypted fields always count
+as personal. Via the API, `area.fields` returns the marking as `personal`.
+
 ## Meta fields
 
 camindo CMS stores some information for each record, independently of its area. So that the

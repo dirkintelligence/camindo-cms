@@ -1505,6 +1505,26 @@ class Magick extends MediaProcessor {
     }
 
     /**
+     * A reduced preview of an image (API record.image): first frame, upright
+     * (-auto-orient), at most $maxEdge pixels on the long edge, WITHOUT metadata
+     * (-strip: no EXIF, no GPS position), as JPEG - with the policy like every call.
+     *
+     * @return bool  written ($destFile)
+     */
+    public function renderPreview(string $srcFile, string $mime, string $extension, string $destFile, int $maxEdge, ?string &$error = null): bool
+    {
+        $error = '';
+        $coder = $this->coderFor($mime, $extension);
+        if (!$this->available() || $coder === '' || MagickPolicy::formatOfCoder($coder) !== '') {
+            $error = 'format';
+            return false;
+        }
+        $maxEdge = max(16, $maxEdge);
+        return $this->runMagick($coder, $srcFile, ['-auto-orient', '-resize', "{$maxEdge}x{$maxEdge}>", '-background', '#ffffff',
+            '-flatten', '-strip', '-quality', '85'], 'jpeg', $destFile, $error);
+    }
+
+    /**
      * One ImageMagick call: limits, source (first single image), arguments, target -
      * with the policy, or with the extension Imagick if no program is configured.
      */

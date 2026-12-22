@@ -327,6 +327,19 @@ Klartext.
 Sie wählen den Typ beim Anlegen des Feldes oder wandeln ein bestehendes Textfeld
 nachträglich um (siehe [Typ ändern](#typ-ändern)).
 
+## Personenbezogene Daten
+
+Text- und Upload-Felder haben den Schalter ***„Enthält personenbezogene Daten“***. Setzen
+Sie ihn bei Feldern, deren Inhalt Personen betreffen kann, ohne verschlüsselt zu sein –
+etwa Kommentare von Website-Besuchern, Ansprechpartner in Artikeln oder Fotos von
+Personen. Dateiversionen (Thumbnails) übernehmen die Einstellung ihres Upload-Felds.
+
+Am Speichern und an der Ausgabe ändert der Schalter nichts. Er ist eine Kennzeichnung für
+Werkzeuge, die Inhalte an Dritte weitergeben – etwa für den ***KI-Assistenten***, der
+solche Inhalte nicht an den Anbieter eines externen Sprachmodells übermitteln soll.
+Verschlüsselte Felder gelten immer als personenbezogen. Über die API
+liefert `area.fields` die Kennzeichnung als `personal`.
+
 ## Metafelder
 
 Einige Angaben speichert camindo CMS für jeden Datensatz, unabhängig von seinem

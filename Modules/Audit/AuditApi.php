@@ -152,6 +152,9 @@ class AuditApi
         $skip = max(0, $skip);
         $entries = [];
         $rows = $this->auditLog->historyPage($objectType, $objectId, $limit, $skip, $oldestFirst);
+        // protected fields of the record (ApiContext::maskProtected()) only as placeholder
+        $maskFields = $objectType === 'record'
+            ? $this->context->maskedFields((int)($state['area_id'] ?? $latest['area_id'] ?? 0)) : [];
         foreach ($rows as $row) {
             $entry = [
                 'audit_id' => (int)$row['audit_id'],
@@ -159,14 +162,14 @@ class AuditApi
                 'action'   => (string)$row['action'],
                 'actor'    => $this->auditDiff->actorLabel($row),
                 'origin'   => (string)$row['origin'],
-                'changes'  => $this->auditDiff->plainChanges((array)$row['changes'], max(0, $truncate), $this->context->masksEncrypted()),
+                'changes'  => $this->auditDiff->plainChanges((array)$row['changes'], max(0, $truncate), $this->context->masksProtected(), $maskFields),
             ];
             if ($superuser) $entry['ip'] = (string)$row['ip'];
             if (!empty($row['content_missing'])) $entry['content_missing'] = true;
             $entries[] = $entry;
         }
 
-        $object = ['type' => $objectType, 'id' => $objectId, 'label' => (string)$latest['label'],
+        $object = ['type' => $objectType, 'id' => $objectId, 'label' => $this->label($latest),
             'area_id' => (int)($state['area_id'] ?? $latest['area_id'] ?? 0) ?: null];
         if ($state !== null) $object += array_diff_key($state, ['area_id' => true]);
         $result = ['object' => $object, 'total' => $total, 'entries' => $entries]
@@ -193,6 +196,17 @@ class AuditApi
         return ['object_types' => ['record']] + ($areaIds !== null ? ['area_ids' => $areaIds] : []);
     }
 
+    /**
+     * Label of the object of an entry - for a record whose default field is protected
+     * only the placeholder (ApiContext::maskProtected()).
+     */
+    private function label(array $row): string
+    {
+        $label = (string)($row['label'] ?? '');
+        if ($label === '' || (string)($row['object_type'] ?? '') !== 'record') return $label;
+        return $this->context->maskedLabel((int)($row['area_id'] ?? 0)) ?? $label;
+    }
+
     /** Header of an entry (without values) */
     private function head(array $row): array
     {
@@ -203,7 +217,7 @@ class AuditApi
             'object_type' => (string)$row['object_type'],
             'object_id'   => (int)$row['object_id'],
             'area_id'     => $row['area_id'] !== null ? (int)$row['area_id'] : null,
-            'label'       => (string)$row['label'],
+            'label'       => $this->label($row),
             'actor'       => $this->auditDiff->actorLabel($row),
             'origin'      => (string)$row['origin'],
         ];

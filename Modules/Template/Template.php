@@ -49,6 +49,25 @@
  * These links (as well as `area`.`list_template_id`) exist only in the backend;
  * the file system does not know them.
  *
+ * TRASH
+ * --------------------
+ * delete() only marks a template (`deleted` = 1, changed_at/changed_by = the
+ * deletion, Dataset::markDeleted()): hookOnSoftDelete() removes the compiled PHP -
+ * the frontend no longer finds it (all template queries read `deleted` = 0) - and
+ * moves the source file to var/templates/.trash/templates/{template_id}.cms.php
+ * (TemplateFiles::trashTemplate()). The assignments (`rel_area_template`,
+ * `area`.`*_template_id`, `rel_area_trigger`, scheduler tasks) stay, so that a restore
+ * brings everything back; while the template is in the trash they act like a missing
+ * template. The name becomes free in the area (the uniqueness check reads only live
+ * templates).
+ *
+ * restore() (module Trash) - hookOnRestore(): only into a live area, only if no
+ * live template of the area carries the name in the meantime; the file moves back and
+ * is compiled again (from the file, never from `code`). The scheduler task trash
+ * deletes finally after admin.trash_retention_days (ToolDatabase::purgeTrash() ->
+ * hookOnDelete()). A template whose FILE is deleted in var/templates is deleted
+ * finally right away (TemplateFiles::sync()).
+ *
  * @see Camindo\Core\Modules\Template\TemplateFiles         source files, reconciliation
  * @see Camindo\Core\Modules\Template\TemplateParserTrait   parser and code generation
  * @see Camindo\Core\Modules\Template\TemplateBackend       backend interface
@@ -162,6 +181,10 @@ class Template extends Dataset {
                 'display_type' => 'switch',
                 'label' => '#template.field_standalone',
                 'tooltip' => '#template.tooltip_field_standalone'
+            ],
+            // Trash (see class comment)
+            'deleted' => [
+                'type' => 'bit'
             ]
         ];
     }
@@ -191,6 +214,13 @@ class Template extends Dataset {
         // changes container moves along with it. (Area::hookOnSaved() covers
         // the reverse case: the container changes the instance.)
         $areaId = (int)($data['area_id'] ?? $previousData['area_id'] ?? 0);
+
+        // Template in the trash: no saving - restore it first
+        if (!empty($previousData['deleted'])) {
+            $errorMsg = $this->cms->snippet('template.error_template_deleted');
+            $this->cms->error($errorMsg);
+            throw new \Exception('#' . $errorMsg);
+        }
 
         // Container in the trash (old or new): no saving. The form offers only
         // live areas - a template from a deleted area would otherwise silently move
@@ -263,9 +293,83 @@ class Template extends Dataset {
      */
     protected function hookOnLoaded(array &$data): void
     {
+        // In the trash: the file lies there (the name in the area may be taken again)
+        if (!empty($data['deleted'])) {
+            $data['code'] = $this->templateFiles()->readTrashedTemplate((int)($data['template_id'] ?? 0)) ?? '';
+            return;
+        }
         $data['code'] = $this->templateFiles()->readTemplate(
             (int)($data['area_id'] ?? 0), (string)($data['name'] ?? '')
         ) ?? '';
+    }
+
+    /**
+     * To the trash (see class comment): compiled PHP away, source file to
+     * var/templates/.trash/templates. The rows of the assignments stay.
+     */
+    protected function hookOnSoftDelete(array $data): void
+    {
+        $areaId = (int)$data['area_id'];
+        $name = (string)$data['name'];
+        $file = $this->templateDir() . '/' . self::fileName($areaId, $name);
+        if (is_file($file) && !unlink($file)) {
+            throw new \Exception('#' . $this->cms->snippet('error_deletion_failed'));
+        }
+        $this->templateFiles()->trashTemplate((int)$data['template_id'], $areaId, $name);
+    }
+
+    /**
+     * Back from the trash (see class comment): area live, name free, file back to
+     * the area directory, compile anew. Runs in the transaction of restore(); the
+     * checks come first, the file moves last.
+     */
+    protected function hookOnRestore(array $data): void
+    {
+        $templateId = (int)$data['template_id'];
+        $areaId = (int)$data['area_id'];
+        $name = (string)$data['name'];
+
+        if (!$this->liveTemplateArea($areaId)) {
+            $errorMsg = $this->cms->snippet('template.error_area_deleted');
+            $this->cms->error($errorMsg);
+            throw new \Exception('#' . $errorMsg);
+        }
+        if ($this->nameTaken($areaId, $name, $templateId)) {
+            $errorMsg = strtr($this->cms->snippet('template.error_restore_name_taken'), ['{name}' => $name]);
+            $this->cms->error($errorMsg);
+            throw new \Exception('#' . $errorMsg);
+        }
+
+        $code = $this->templateFiles()->restoreTemplate($templateId, $areaId, $name);
+        if ($code === null) {
+            $errorMsg = strtr($this->cms->snippet('template.error_restore_file'), ['{name}' => $name]);
+            $this->cms->error($errorMsg);
+            throw new \Exception('#' . $errorMsg);
+        }
+
+        // Compile from the file (never from `code`, see class comment)
+        $result = $this->parse($code, $areaId);
+        $this->system->filePutContents($this->templateDir(), self::fileName($areaId, $name), $result['phpCode'], lock:true);
+        $this->db->pushResult();
+        $this->db->query(
+            "UPDATE `template` SET `code` = ?, `styled_code` = ?, `error_text` = ? WHERE `template_id` = ?",
+            'sssi',
+            [$code, $result['styledCode'], implode('<br>', (array)$result['errors']), $templateId]
+        );
+        $this->db->popResult();
+    }
+
+    /** A live template of the area carries the name (other than $exceptId) */
+    private function nameTaken(int $areaId, string $name, int $exceptId): bool
+    {
+        $this->db->pushResult();
+        $this->db->query(
+            "SELECT 1 FROM `template` WHERE `area_id` = ? AND `name` = ? AND `template_id` != ? AND `deleted` = 0 LIMIT 1",
+            'isi', [$areaId, $name, $exceptId]
+        );
+        $taken = $this->db->num_rows > 0;
+        $this->db->popResult();
+        return $taken;
     }
 
     /**
@@ -273,6 +377,13 @@ class Template extends Dataset {
      */
     protected function hookOnDelete(array $data): void
     {
+        // From the trash: only its file there - compiled PHP and source file in the
+        // area directory may belong to a new template of the same name
+        if (!empty($data['deleted'])) {
+            $this->templateFiles()->removeTrashedTemplate((int)$data['template_id']);
+            return;
+        }
+
         // Delete php file
         // If the file cannot be deleted -> exception -> rollback
         // Manual intervention required (intended as a security aspect).
@@ -351,7 +462,7 @@ class Template extends Dataset {
      * compiler - widget TemplateBackend::widget()) and then removes
      * files from the root directory of var/php - the files were there
      * before the switch to area directories. Templates without a file are
-     * skipped (TemplateFiles::sync() deletes them).
+     * skipped (TemplateFiles::sync() deletes them), templates in the trash as well.
      *
      * @return int  number of files written
      */
@@ -360,7 +471,7 @@ class Template extends Dataset {
         $templateDir = $this->templateDir();
         $files = $this->templateFiles();
         $this->db->pushResult();
-        $this->db->query("SELECT `template_id`, `area_id`, `name` FROM `template`");
+        $this->db->query("SELECT `template_id`, `area_id`, `name` FROM `template` WHERE `deleted` = 0");
         $rows = $this->db->fetchAll();
         $this->db->popResult();
 
@@ -426,6 +537,98 @@ class Template extends Dataset {
         $data['area_id'] = $targetAreaId;
         $fields = ['area_id', 'name', 'styled_code', 'error_text'];
         return $this->save($fields, $data) !== null;
+    }
+
+    /**
+     * The assignments of a template to content areas (the state saveAccess() writes):
+     * area_id => ['default' => bool, 'selectable' => bool, 'override' => bool] -
+     * every live area with a row in `rel_area_template` or the template as default.
+     */
+    public function accessRows(int $id): array
+    {
+        $rows = [];
+        $this->db->pushResult();
+        try {
+            $this->db->query(
+                "SELECT `a`.`area_id`, `a`.`default_template_id`, `r`.`selectable`, `r`.`override` FROM `area` `a`"
+                . " LEFT JOIN `rel_area_template` `r` ON `r`.`area_id` = `a`.`area_id` AND `r`.`template_id` = ?"
+                . " WHERE `a`.`deleted` = 0 AND (`r`.`template_id` IS NOT NULL OR `a`.`default_template_id` = ?)"
+                . " ORDER BY `a`.`lft`",
+                'ii', [$id, $id]
+            );
+            while ($row = $this->db->fetch()) {
+                $rows[(int)$row['area_id']] = [
+                    'default'    => (int)$row['default_template_id'] === $id,
+                    'selectable' => (bool)(int)$row['selectable'] || (int)$row['default_template_id'] === $id,
+                    'override'   => (bool)(int)$row['override'],
+                ];
+            }
+        }
+        finally {
+            $this->db->popResult();
+        }
+        return $rows;
+    }
+
+    /**
+     * Where the template is used - what acts like a "missing template" while it is in
+     * the trash (see class comment TRASH):
+     *
+     *     areas       area_id => roles (default, list, overview, trigger, selectable)
+     *     instances   instance_ids with the template as start template
+     *     scheduler   scheduler_ids of tasks with details.template_id
+     *     records     number of live records that chose it (template_id), and the
+     *                 first record_ids (at most $sample)
+     *
+     * @return array  areas, instances, scheduler, records (total, ids)
+     */
+    public function usage(int $id, int $sample = 20): array
+    {
+        $usage = ['areas' => [], 'instances' => [], 'scheduler' => [], 'records' => ['total' => 0, 'ids' => []]];
+        $this->db->pushResult();
+        try {
+            $this->db->query(
+                "SELECT `area_id`, `default_template_id`, `list_template_id`, `overview_template_id` FROM `area`"
+                . " WHERE `deleted` = 0 AND ? IN (`default_template_id`, `list_template_id`, `overview_template_id`)",
+                'i', [$id]
+            );
+            while ($row = $this->db->fetch()) {
+                foreach (['default', 'list', 'overview'] as $role) {
+                    if ((int)$row[$role . '_template_id'] === $id) $usage['areas'][(int)$row['area_id']][] = $role;
+                }
+            }
+            $this->db->query(
+                "SELECT `r`.`area_id` FROM `rel_area_trigger` `r` JOIN `area` `a` ON `a`.`area_id` = `r`.`area_id` AND `a`.`deleted` = 0"
+                . " WHERE `r`.`template_id` = ?", 'i', [$id]
+            );
+            while ($row = $this->db->fetch()) $usage['areas'][(int)$row['area_id']][] = 'trigger';
+            $this->db->query(
+                "SELECT `r`.`area_id` FROM `rel_area_template` `r` JOIN `area` `a` ON `a`.`area_id` = `r`.`area_id` AND `a`.`deleted` = 0"
+                . " WHERE `r`.`template_id` = ? AND (`r`.`selectable` = 1 OR `r`.`override` = 1)", 'i', [$id]
+            );
+            while ($row = $this->db->fetch()) {
+                $areaId = (int)$row['area_id'];
+                if (!in_array('default', $usage['areas'][$areaId] ?? [], true)) $usage['areas'][$areaId][] = 'selectable';
+            }
+            $this->db->query("SELECT `instance_id` FROM `instance` WHERE `template_id` = ?", 'i', [$id]);
+            while ($row = $this->db->fetch()) $usage['instances'][] = (int)$row['instance_id'];
+            // details is JSON - read in PHP (MySQL and MariaDB differ in JSON comparisons)
+            $this->db->query("SELECT `scheduler_id`, `details` FROM `scheduler`");
+            while ($row = $this->db->fetch()) {
+                $details = json_decode((string)($row['details'] ?? ''), true);
+                if (is_array($details) && (int)($details['template_id'] ?? 0) === $id) $usage['scheduler'][] = (int)$row['scheduler_id'];
+            }
+            $this->db->query("SELECT COUNT(*) FROM `record` WHERE `template_id` = ? AND `deleted` = 0", 'i', [$id]);
+            $usage['records']['total'] = (int)($this->db->fetchNum()[0] ?? 0);
+            if ($usage['records']['total'] > 0 && $sample > 0) {
+                $this->db->query("SELECT `record_id` FROM `record` WHERE `template_id` = ? AND `deleted` = 0 ORDER BY `record_id` LIMIT " . (int)$sample, 'i', [$id]);
+                while ($row = $this->db->fetch()) $usage['records']['ids'][] = (int)$row['record_id'];
+            }
+        }
+        finally {
+            $this->db->popResult();
+        }
+        return $usage;
     }
 
     /**

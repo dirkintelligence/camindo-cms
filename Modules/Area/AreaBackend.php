@@ -2006,7 +2006,7 @@ class AreaBackend {
                 $sql = "SELECT COUNT(`t`.`template_id`)"
                     ." FROM `area` AS `_d1`"
                     ." JOIN `area` AS `_d2` ON `_d2`.`lft` BETWEEN `_d1`.`lft` AND `_d1`.`rgt`"
-                    ." JOIN `template` AS `t` ON `t`.`area_id` = `_d2`.`area_id`"
+                    ." JOIN `template` AS `t` ON `t`.`area_id` = `_d2`.`area_id` AND `t`.`deleted` = 0"
                     ." WHERE `_d1`.`area_id` = ?"
                     ." AND `_d2`.`area_id` != ?"
                     ." AND `_d2`.`deleted` = 0";
@@ -2047,7 +2047,7 @@ class AreaBackend {
         }
         elseif ($areaType == 'template') {
             // Count of the templates in the area itself
-            $sql = "SELECT COUNT(`template_id`) FROM `template` WHERE `area_id` = ?";
+            $sql = "SELECT COUNT(`template_id`) FROM `template` WHERE `area_id` = ? AND `deleted` = 0";
             $this->db->query($sql, 'i', [$id]);
             $countTemplates = $this->db->fetchNum()[0];
             if ($countTemplates > 0) {

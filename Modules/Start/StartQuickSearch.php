@@ -350,7 +350,7 @@ class StartQuickSearch {
         $items = [];
         $rows = $this->_rows("SELECT `t`.`template_id`, `t`.`area_id`, `t`.`instance_id`, `t`.`name`, `t`.`label`"
             . " FROM `template` `t` JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id` AND `a`.`deleted` = 0"
-            . " ORDER BY `t`.`name`");
+            . " WHERE `t`.`deleted` = 0 ORDER BY `t`.`name`");
         foreach ($rows as $row) {
             $areaId = (int)$row['area_id'];
             if (!$this->access->templateRead($areaId) || !$this->access->instance((int)$row['instance_id'])) continue;

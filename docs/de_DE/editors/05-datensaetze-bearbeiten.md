@@ -323,6 +323,13 @@ seinen Namen und können die Sperre aufheben – er kann seine Änderungen dann 
 speichern. Haben Sie den Datensatz selbst noch in einer Eingabemaske geöffnet, speichern
 oder schließen Sie diese zuerst.
 
+Mit dem Zusatzmodul ***KI-Assistent*** geht beides auch im Chat, etwa „Dreh das Bild von
+Datensatz 12 und schneide es auf das Motiv zu“. Der Assistent sieht sich das Bild dafür an
+und schlägt die Bearbeitung vor; die Bestätigung zeigt ***Vorher und Nachher*** als kleine
+Vorschau, erst „Erlauben“ speichert. Es gelten dieselben Rechte und Sperren wie hier. Bilder
+aus Feldern mit dem Kennzeichen „Enthält personenbezogene Daten“ sieht und bearbeitet der
+Assistent nicht.
+
 ### Verknüpfungen
 
 Verknüpfungsfelder verbinden den Datensatz mit Datensätzen aus anderen Bereichen –

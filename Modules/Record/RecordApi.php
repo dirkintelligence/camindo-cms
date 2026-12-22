@@ -64,6 +64,7 @@ use Camindo\Core\Backend;
 use Camindo\Core\Cms;
 use Camindo\Core\Config;
 use Camindo\Core\ContainerInterface;
+use Camindo\Core\Processors\Magick\Magick;
 use Camindo\Core\Crypt;
 use Camindo\Core\Database;
 use Camindo\Core\FrontendHandover;
@@ -274,7 +275,7 @@ class RecordApi
                     $defaultField = $this->backend->getDefaultField((int)$row['area_id']);
                     $defaultName = (string)($defaultField['name'] ?? 'record_id');
                     $values['_default'] = $this->maskedField($defaultField)
-                        ? $this->context->maskedValue((string)($row[$defaultName] ?? ''))
+                        ? $this->maskedText($defaultField, $row[$defaultName] ?? '')
                         : $this->context->plain($this->backend->backendValue($row[$defaultName] ?? '', $defaultField, id: (int)$row['record_id']));
                 }
                 $entry = ['record_id' => (int)$row['record_id'], 'area_id' => (int)$row['area_id']];
@@ -323,7 +324,7 @@ class RecordApi
             return trim($text);
         }
         if ($name === 'needs_review') return !empty($row['needs_review']) ? '1' : '0';
-        if ($this->maskedField($schemaVirtual[$name] ?? [])) return (string)$this->context->maskedValue((string)($row[$name] ?? ''));
+        if ($this->maskedField($schemaVirtual[$name] ?? [])) return $this->maskedText($schemaVirtual[$name], $row[$name] ?? '');
         if ((string)($schemaVirtual[$name]['type'] ?? '') === 'file') {
             // the list shows a preview image - the file name as text
             $file = $this->values->file($row[$name] ?? null);
@@ -385,7 +386,7 @@ class RecordApi
             return $result;
         }
         if ($tab === 'history') {
-            $result['history'] = $this->history($recordId, $truncate);
+            $result['history'] = $this->history($recordId, $truncate, (int)$data['area_id']);
             return $result;
         }
 
@@ -721,12 +722,19 @@ class RecordApi
      * API works in the backend session of a signed-in admin (attach, e.g.
      * in the LLM chat): the preview is tied to this session and ends with it.
      *
-     * @param int    $recordId  record
-     * @param string $language  language code (empty = language of the backend)
-     * @return array  url, language, valid_until (ISO; null if the address requires the backend sign-in in the browser)
+     * With $template the record is shown through another template - e.g. a new one
+     * before it becomes the default. The frontend only allows that if the template is
+     * released for the area (override, template.access), already chosen on the record, or
+     * the default of the area; otherwise the call names this instead of returning an
+     * address that answers 404.
+     *
+     * @param int        $recordId  record
+     * @param string     $language  language code (empty = language of the backend)
+     * @param int|string $template  template_id or "[template area.]name" ('' / 0 = the template that applies anyway)
+     * @return array  url, language, template ("area.name" or null), valid_until (ISO; null if the address requires the backend sign-in in the browser)
      */
     #[ApiMethod('record.preview_url', '#record.api_preview_url')]
-    public function previewUrl(int $recordId, string $language = ''): array
+    public function previewUrl(int $recordId, string $language = '', int|string $template = ''): array
     {
         $this->context->require();
         if (!$this->context->attached()) {
@@ -736,7 +744,9 @@ class RecordApi
         $instanceId = (int)$data['instance_id'];
         $languages = $this->contentLanguages($instanceId, $language);
         $code = (string)reset($languages);
-        $url = $this->container->get(FrontendHandover::class)->previewUrl($instanceId, (string)$recordId, $code);
+        $templateRef = $this->previewTemplate($data, $template);
+        $request = (string)$recordId . ($templateRef !== '' ? ',' . $templateRef : '');
+        $url = $this->container->get(FrontendHandover::class)->previewUrl($instanceId, $request, $code);
         $validUntil = null;
         if ($url !== '') {
             $validUntil = $this->context->isoTime(gmdate('Y-m-d H:i:s', time() + FrontendHandover::PREVIEW_SECONDS));
@@ -745,11 +755,369 @@ class RecordApi
             // backend under a domain of the instance: the preview runs with the
             // session cookie of the browser (public/backend/preview.php)
             $url = rtrim((string)$this->config->get('paths.backend'), '/') . '/preview.php?instance=' . $instanceId
-                . '&request=' . $recordId . ($code !== '' ? '&lang=' . rawurlencode($code) : '');
+                . '&request=' . rawurlencode($request) . ($code !== '' ? '&lang=' . rawurlencode($code) : '');
         }
-        return ['url' => $url, 'language' => $code ?: null, 'valid_until' => $validUntil];
+        return ['url' => $url, 'language' => $code ?: null, 'template' => $templateRef ?: null, 'valid_until' => $validUntil];
     }
 
+    /**
+     * Template for the preview of a record as "area.name" ('' = none given) - with the
+     * checks of the frontend (Page, PERMISSION FOR URL TEMPLATES): live, readable, of
+     * the instance of the record, not time-controlled, and allowed for the record.
+     *
+     * @throws ApiException  INVALID_PARAM with the reason
+     */
+    private function previewTemplate(array $data, int|string $template): string
+    {
+        if ($template === '' || $template === 0 || $template === '0') return '';
+        $this->db->pushResult();
+        try {
+            if (is_int($template) || ctype_digit($template)) {
+                $this->db->query("SELECT `t`.`template_id`, `t`.`area_id`, `t`.`instance_id`, `t`.`type`, `t`.`name`, `a`.`name` AS `area_name`"
+                    . " FROM `template` `t` JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id` AND `a`.`deleted` = 0"
+                    . " WHERE `t`.`template_id` = ? AND `t`.`deleted` = 0", 'i', [(int)$template]);
+            }
+            else {
+                [$areaName, $name] = str_contains($template, '.') ? explode('.', $template, 2) : ['', $template];
+                $this->db->query("SELECT `t`.`template_id`, `t`.`area_id`, `t`.`instance_id`, `t`.`type`, `t`.`name`, `a`.`name` AS `area_name`"
+                    . " FROM `template` `t` JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id` AND `a`.`deleted` = 0"
+                    . " WHERE `t`.`name` = ? AND `t`.`deleted` = 0" . ($areaName !== '' ? " AND `a`.`name` = ?" : ''),
+                    $areaName !== '' ? 'ss' : 's', $areaName !== '' ? [$name, $areaName] : [$name]);
+            }
+            $rows = $this->db->fetchAll();
+            if (count($rows) > 1) throw new ApiException(ApiException::INVALID_PARAM, "template \"{$template}\" is ambiguous - give the template_id or \"area.name\"");
+            $row = $rows[0] ?? null;
+            if ($row === null || !$this->access->templateRead((int)$row['area_id'])) {
+                throw new ApiException(ApiException::INVALID_PARAM, "unknown template \"{$template}\" (template.list)");
+            }
+            $templateId = (int)$row['template_id'];
+            if ((int)$row['instance_id'] !== (int)$data['instance_id']) {
+                throw new ApiException(ApiException::INVALID_PARAM, 'the template belongs to another instance than the record');
+            }
+            if ((string)$row['type'] === 'scheduler') {
+                throw new ApiException(ApiException::INVALID_PARAM, 'a time-controlled template (type scheduler) is never called via an address');
+            }
+            // allowed as in Page: chosen on the record, released (override) for the area,
+            // or the default of the area with no template chosen on the record
+            $chosen = (int)($data['template_id'] ?? 0);
+            $allowed = $chosen === $templateId;
+            if (!$allowed) {
+                $this->db->query("SELECT 1 FROM `rel_area_template` WHERE `template_id` = ? AND `area_id` = ? AND `override` = 1",
+                    'ii', [$templateId, (int)$data['area_id']]);
+                $allowed = $this->db->num_rows > 0;
+            }
+            if (!$allowed && $chosen === 0) {
+                $this->db->query("SELECT `default_template_id` FROM `area` WHERE `area_id` = ? AND `deleted` = 0", 'i', [(int)$data['area_id']]);
+                $allowed = (int)($this->db->fetchNum()[0] ?? 0) === $templateId;
+            }
+            if (!$allowed) {
+                throw new ApiException(ApiException::INVALID_PARAM, 'the frontend does not allow this template for the record - release it for area '
+                    . (int)$data['area_id'] . ' with template.access (override = true) first');
+            }
+            return $row['area_name'] . '.' . $row['name'];
+        }
+        finally {
+            $this->db->popResult();
+        }
+    }
+
+
+    // ====================
+    // record.image
+
+    /**
+     * An image of an upload field to look at - e.g. for a language model that suggests
+     * alt texts or checks the motif. Refused for protected fields (ApiContext::isMasked():
+     * encrypted or details.personal) - the check sits here in the core, so that no
+     * tool can bypass it. Never the original: a fitting thumbnail of the field (the
+     * largest with at most $size pixels on the long edge and at least 3/4 of the wanted
+     * size), otherwise a rendering of the original - always re-encoded without metadata (no EXIF/GPS) into paths.tmp_dir.
+     * The caller deletes the file (otherwise the cleanup of var/tmp does).
+     *
+     * @param int    $recordId  record
+     * @param string $field     upload field (or one of its thumbnail fields)
+     * @param string $language  language code of a multilingual file (empty = backend language)
+     * @param int    $size      longest edge in pixels (100-1568)
+     * @return array  path (temporary file), media_type, width, height, source (thumbnail field or "original")
+     */
+    #[ApiMethod('record.image', '#record.api_image')]
+    public function image(int $recordId, string $field, string $language = '', int $size = 1568): array
+    {
+        $this->context->require();
+        $data = $this->loadReadable($recordId);
+        $schemaVirtual = $this->record->virtualSchema((int)$data['area_id'], false);
+        $colDef = $schemaVirtual[$field] ?? null;
+        if ($colDef === null || (string)($colDef['type'] ?? '') !== 'file') {
+            throw new ApiException(ApiException::INVALID_PARAM, "\"{$field}\" is not an upload field of this record");
+        }
+        if ($this->context->isMasked($colDef)) {
+            throw new ApiException(ApiException::PERSONAL_DATA, "the field \"{$field}\" contains personal data - its images are not shown");
+        }
+        $size = max(100, min(self::IMAGE_MAX_EDGE, $size));
+        $languageId = (int)array_key_first($this->contentLanguages((int)$data['instance_id'], $language));
+
+        // the upload field and its thumbnails
+        $upload = (int)($colDef['parent_field_id'] ?? 0) > 0
+            ? (array_values(array_filter($schemaVirtual, fn($def) => (int)($def['field_id'] ?? 0) === (int)$colDef['parent_field_id']))[0] ?? $colDef)
+            : $colDef;
+        $candidates = [];
+        foreach ($schemaVirtual as $name => $def) {
+            if ((string)($def['type'] ?? '') !== 'file') continue;
+            $isThumb = (int)($def['parent_field_id'] ?? 0) === (int)($upload['field_id'] ?? -1);
+            if (!$isThumb && $name !== ($upload['name'] ?? '')) continue;
+            $file = $this->imageFile($data[$name] ?? null, $languageId);
+            if ($file === null) continue;
+            $candidates[] = ['name' => (string)$name, 'field_id' => (int)$def['field_id'], 'thumb' => $isThumb] + $file;
+        }
+        if (!$candidates) throw new ApiException(ApiException::NOT_FOUND, "the record has no file in \"{$field}\"");
+
+        // the largest thumbnail that fits and is not much smaller than wanted (at least
+        // 3/4 of $size resp. of the original) - otherwise the original (rendered)
+        $original = array_values(array_filter($candidates, fn($c) => !$c['thumb']))[0] ?? null;
+        $wanted = $original !== null && max($original['width'], $original['height']) > 0
+            ? min($size, max($original['width'], $original['height'])) : $size;
+        $fitting = array_filter($candidates, fn($c) => $c['thumb'] && in_array($c['mime_type'], self::GD_TYPES, true)
+            && max($c['width'], $c['height']) <= $size && max($c['width'], $c['height']) >= (int)floor($wanted * 0.75));
+        usort($fitting, fn($a, $b) => max($b['width'], $b['height']) <=> max($a['width'], $a['height']));
+        $source = $fitting[0] ?? (array_values(array_filter($candidates, fn($c) => !$c['thumb']))[0] ?? $candidates[0]);
+        $srcFile = rtrim((string)$this->config->get('paths.media_dir'), '/') . '/'
+            . $this->cms->mediaPath($source['field_id'], (int)$data['record_id'], $source['file_language_id'], $source['extension'], (int)$data['instance_id']);
+        if (!is_file($srcFile)) throw new ApiException(ApiException::NOT_FOUND, 'the image file is missing on the server');
+
+        $tmpDir = (string)$this->config->get('paths.tmp_dir');
+        if (!is_dir($tmpDir)) @mkdir($tmpDir, 0770, true);
+        $dest = $tmpDir . '/api-image-' . bin2hex(random_bytes(8)) . '.jpg';
+        $ok = in_array($source['mime_type'], self::GD_TYPES, true)
+            ? $this->gdPreview($srcFile, $dest, $size)
+            : $this->container->get(\Camindo\Core\Processors\Magick\Magick::class)->renderPreview($srcFile, $source['mime_type'], $source['extension'], $dest, $size);
+        $info = $ok ? @getimagesize($dest) : false;
+        if (!$info) {
+            @unlink($dest);
+            throw new ApiException(ApiException::VALIDATION, 'this file cannot be shown as an image (' . $source['mime_type'] . ')');
+        }
+        @chmod($dest, 0600);
+        return ['path' => $dest, 'media_type' => 'image/jpeg', 'width' => (int)$info[0], 'height' => (int)$info[1],
+            'source' => $source['thumb'] ? $source['name'] : 'original'];
+    }
+
+    // ====================
+    // record.image_edit / record.thumbnail_crop
+
+    /**
+     * Edit the image of an upload field - as "Image editing" on the info page
+     * (ImageEditService, the same code): rotate, midtones, section with target size,
+     * always calculated from the kept original; the thumbnails are generated anew.
+     * Refused for protected fields (personal_data) - only images the caller may look at
+     * (record.image) may be edited. The record is locked for the time of the call
+     * (like the edit form) and released right after. The trial run renders a small
+     * preview of the result into paths.tmp_dir (preview_path; the caller deletes it).
+     *
+     * @param int    $recordId  record
+     * @param string $field     upload field
+     * @param string $language  language code of a multilingual file (empty = backend language)
+     * @param int    $rotate    0 | 90 | 180 | 270 clockwise
+     * @param int    $gamma     midtones -100 (darker) … 100 (brighter), 0 = unchanged
+     * @param array  $crop      section {x, y, w, h} as fractions (0-1) of the rotated image; empty = whole image
+     * @param int    $width     target width of the section in pixels (0 = as it is)
+     * @param int    $height    target height of the section in pixels (0 = as it is; with width: exactly this format)
+     * @param bool   $unlock    override another user's edit lock
+     * @param bool   $simulate  only calculate size and preview, change nothing
+     * @return array  edit (normalized), before (width, height, edit), after (width, height), preview_path (simulate) resp. version, size
+     */
+    #[ApiMethod('record.image_edit', '#record.api_image_edit', write: true, level: ApiMethod::LEVEL_CHANGE)]
+    public function imageEdit(int $recordId, string $field, string $language = '', int $rotate = 0, int $gamma = 0, array $crop = [],
+        int $width = 0, int $height = 0, bool $unlock = false, bool $simulate = false): array
+    {
+        $this->context->require();
+        $target = $this->imageTarget($recordId, $field, $language, 'edit');
+        $edit = Magick::normalizeEdit(['rotate' => $rotate, 'gamma' => $gamma, 'crop' => $crop ?: null, 'width' => $width, 'height' => $height]);
+        $service = $this->container->get(ImageEditService::class);
+        $size = $service->sourceSize($target);
+        if ($size === null) throw new ApiException(ApiException::VALIDATION, $this->cms->snippet('record.error_image_edit_failed'));
+        [$afterW, $afterH] = $service->resultSize(['width' => $size[0], 'height' => $size[1]], $edit);
+        $result = [
+            'edit'   => $edit,
+            'before' => ['width' => (int)($target['row']['width'] ?? 0), 'height' => (int)($target['row']['height'] ?? 0), 'edit' => $target['edit']],
+            'after'  => ['width' => $afterW, 'height' => $afterH],
+        ];
+        if ($simulate) {
+            $file = $this->tmpImagePath();
+            $preview = $service->render($target, $edit, $file, self::EDIT_PREVIEW_MAX);
+            if ($preview === null) throw $this->context->exceptionFromCms(ApiException::VALIDATION);
+            return $result + ['simulated' => true, 'preview_path' => $file];
+        }
+        $lockId = $this->imageLock($service, $target, $unlock);
+        try {
+            $this->cms->errorsReset();
+            if (!$service->saveEdit($target, $edit)) throw $this->context->exceptionFromCms(ApiException::VALIDATION);
+            if ($service->watermarkWarning() !== '') {
+                $this->context->warn($this->context->plain(str_replace('{label}', $this->label($target['colDef'], $field), $this->cms->snippet($service->watermarkWarning()))));
+            }
+        }
+        finally {
+            $service->releaseLock($lockId, $recordId);
+        }
+        $row = $this->record->fileRow($recordId, (int)$target['fieldId'], $target['lang']) ?? [];
+        return $result + ['simulated' => false, 'version' => (int)($row['version'] ?? 0), 'size' => (int)($row['size'] ?? 0)];
+    }
+
+    /**
+     * Choose the section of a thumbnail ("Define section" on the info page) - only for
+     * thumbnails of an ImageMagick converter with a target size. The box takes the
+     * aspect ratio of the target size; the thumbnail is generated anew. Empty crop =
+     * automatic again. Refused for protected fields (personal_data).
+     *
+     * @param int    $recordId  record
+     * @param string $field     thumbnail field
+     * @param string $language  language code of a multilingual file (empty = backend language)
+     * @param array  $crop      section {x, y, w, h} as fractions (0-1) of the source image; empty = automatic
+     * @param bool   $unlock    override another user's edit lock
+     * @param bool   $simulate  only check, change nothing (preview_path: the section of the source)
+     * @return array  crop (normalized), before (crop), target (width, height of the converter), preview_path (simulate)
+     */
+    #[ApiMethod('record.thumbnail_crop', '#record.api_thumbnail_crop', write: true, level: ApiMethod::LEVEL_CHANGE)]
+    public function thumbnailCrop(int $recordId, string $field, string $language = '', array $crop = [], bool $unlock = false, bool $simulate = false): array
+    {
+        $this->context->require();
+        $target = $this->imageTarget($recordId, $field, $language, 'crop');
+        $service = $this->container->get(ImageEditService::class);
+        $normalized = $crop ? Magick::normalizeCrop($crop) : null;
+        $result = [
+            'crop'   => $normalized,
+            'before' => ['crop' => $service->storedCrop($target)],
+            'target' => ['width' => (int)$target['crop']['width'], 'height' => (int)$target['crop']['height']],
+        ];
+        if ($simulate) {
+            $file = $this->tmpImagePath();
+            $preview = $service->render($target, Magick::normalizeEdit(['crop' => $normalized]), $file, self::EDIT_PREVIEW_MAX);
+            if ($preview === null) throw $this->context->exceptionFromCms(ApiException::VALIDATION);
+            return $result + ['simulated' => true, 'preview_path' => $file];
+        }
+        $lockId = $this->imageLock($service, $target, $unlock);
+        try {
+            $this->cms->errorsReset();
+            if (!$service->saveCrop($target, $normalized)) throw $this->context->exceptionFromCms(ApiException::VALIDATION);
+        }
+        finally {
+            $service->releaseLock($lockId, $recordId);
+        }
+        return $result + ['simulated' => false];
+    }
+
+    /** Longest side of the preview of record.image_edit / record.thumbnail_crop (simulate) */
+    private const EDIT_PREVIEW_MAX = 480;
+
+    /**
+     * The file of an image editing (ImageEditService::load()) with the checks of the API:
+     * upload resp. thumbnail field, not protected, editing possible in this mode.
+     *
+     * @param string $mode  edit | crop
+     */
+    private function imageTarget(int $recordId, string $field, string $language, string $mode): array
+    {
+        $data = $this->loadReadable($recordId);
+        $schemaVirtual = $this->record->virtualSchema((int)$data['area_id'], false);
+        $colDef = $schemaVirtual[$field] ?? null;
+        $isThumb = (string)($colDef['display_type'] ?? '') === 'thumbnail';
+        if ($colDef === null || (string)($colDef['type'] ?? '') !== 'file' || $isThumb !== ($mode === 'crop')) {
+            throw new ApiException(ApiException::INVALID_PARAM, $mode === 'edit'
+                ? "\"{$field}\" is not an upload field of this record (sections of thumbnails: record.thumbnail_crop)"
+                : "\"{$field}\" is not a thumbnail field of this record (image editing: record.image_edit)");
+        }
+        if ($this->context->isMasked($colDef)) {
+            throw new ApiException(ApiException::PERSONAL_DATA, "the field \"{$field}\" contains personal data - its images are not edited via the API");
+        }
+        $lang = null;
+        if ($this->cms->isMultilingualField($colDef)) {
+            $lang = (int)array_key_first($this->contentLanguages((int)$data['instance_id'], $language));
+            $row = $this->record->fileRow($recordId, (int)$colDef['field_id'], $lang);
+            if ($row && $row['file_language_id'] !== null) $lang = (int)$row['file_language_id'];
+        }
+        $this->cms->errorsReset();
+        $target = $this->container->get(ImageEditService::class)->load($recordId, (int)$colDef['field_id'], $lang, true);
+        if ($target === null) {
+            $denied = false;
+            foreach ($this->cms->errors as $error) {
+                if ((string)($error['text'] ?? '') === $this->cms->snippet('error_access_denied')) $denied = true;
+            }
+            throw $this->context->exceptionFromCms($denied ? ApiException::ACCESS_DENIED : ApiException::VALIDATION);
+        }
+        if ($target['mode'] !== $mode) throw new ApiException(ApiException::VALIDATION, $this->cms->snippet('record.error_image_edit_unsupported'));
+        return $target;
+    }
+
+    /**
+     * Lock the record for the image editing (ImageEditService::lock()): someone else's
+     * lock - LOCKED (unless $unlock), an edit form of the admin still open - OPEN_IN_BACKEND.
+     */
+    private function imageLock(ImageEditService $service, array $target, bool $unlock): int
+    {
+        if (!$unlock && ($lock = $service->lockConflict($target))) {
+            throw new ApiException(ApiException::LOCKED, strip_tags(strtr($this->cms->snippet('record.alert_record_locked'), [
+                '{admin_name}' => $this->plainTeaser('admin', (int)$lock['admin_id']),
+                '{changed_at}' => (string)$this->context->isoTime(substr((string)$lock['changed_at'], 0, 19)),
+            ])));
+        }
+        if ($service->ownMaskOpen($target)) {
+            throw new ApiException(ApiException::OPEN_IN_BACKEND, $this->cms->snippet('record.error_image_edit_locked'));
+        }
+        $lockId = $service->lock($target);
+        if ($lockId < 1) throw $this->context->exceptionFromCms(ApiException::LOCKED);
+        return $lockId;
+    }
+
+    /** Temporary image under paths.tmp_dir (api-image-*.jpg) */
+    private function tmpImagePath(): string
+    {
+        $tmpDir = (string)$this->config->get('paths.tmp_dir');
+        if (!is_dir($tmpDir)) @mkdir($tmpDir, 0770, true);
+        return $tmpDir . '/api-image-' . bin2hex(random_bytes(8)) . '.jpg';
+    }
+
+    /** Image types GD reads (re-encoded with GD; everything else via Magick) */
+    private const GD_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+
+    /** Longest edge of record.image */
+    public const IMAGE_MAX_EDGE = 1568;
+
+    /**
+     * File of an upload field in a language: mime_type, extension, width, height,
+     * file_language_id (null = single-language) - null if there is none.
+     */
+    private function imageFile(mixed $value, int $languageId): ?array
+    {
+        if (!is_array($value) || $value === []) return null;
+        if (!isset($value['extension']) && !isset($value['filename'])) {
+            // multilingual: language_id => file (the file of the language or the first one)
+            $value = $value[$languageId] ?? reset($value);
+            if (!is_array($value)) return null;
+        }
+        if (!empty($value['deleted']) || (int)($value['size'] ?? 0) < 1 || (string)($value['extension'] ?? '') === '') return null;
+        $fileLanguageId = $value['file_language_id'] ?? null;
+        return [
+            'mime_type'        => strtolower((string)($value['mime_type'] ?? '')),
+            'extension'        => (string)$value['extension'],
+            'width'            => (int)($value['width'] ?? 0),
+            'height'           => (int)($value['height'] ?? 0),
+            'file_language_id' => ($fileLanguageId === null || $fileLanguageId === '') ? null : (int)$fileLanguageId,
+        ];
+    }
+
+    /** Re-encode with GD: at most $size on the long edge, white background, JPEG without metadata */
+    private function gdPreview(string $srcFile, string $dest, int $size): bool
+    {
+        $image = @imagecreatefromstring((string)file_get_contents($srcFile));
+        if ($image === false) return false;
+        $width = imagesx($image);
+        $height = imagesy($image);
+        $scale = min(1, $size / max($width, $height));
+        $w = max(1, (int)round($width * $scale));
+        $h = max(1, (int)round($height * $scale));
+        $out = imagecreatetruecolor($w, $h);
+        imagefill($out, 0, 0, imagecolorallocate($out, 255, 255, 255));
+        imagecopyresampled($out, $image, 0, 0, 0, 0, $w, $h, $width, $height);
+        return imagejpeg($out, $dest, 85);
+    }
 
     // ====================
     // record.batch
@@ -1071,7 +1439,9 @@ class RecordApi
             $isMultilingual = $this->cms->isMultilingualField($colDef);
             if ($this->maskedField($colDef) && $this->onlyPlaceholder($data[$name])) {
                 // the masked value sent back: stays as it is
-                $this->context->warn("{$name}: \"" . ApiContext::ENCRYPTED_PLACEHOLDER . "\" left unchanged - encrypted values are hidden here");
+                $placeholder = $this->context->placeholder($colDef);
+                $this->context->warn("{$name}: \"{$placeholder}\" left unchanged - "
+                    . ($placeholder === ApiContext::ENCRYPTED_PLACEHOLDER ? 'encrypted values' : 'personal data') . ' are hidden here');
                 continue;
             }
             $values = $this->byLanguage($data[$name], $isMultilingual && !($type === 'json' && array_is_list((array)$data[$name])), $instanceId, $primaryId, $name, $label);
@@ -1338,6 +1708,13 @@ class RecordApi
             return $entry;
         }
 
+        if ($type === 'fulltext' && $this->context->maskedFields((int)$data['area_id'])) {
+            // the full text quotes its source fields - with a protected field among
+            // them nothing of it goes out
+            $entry['value'] = $this->context->maskedValue($this->values->output($data[$name] ?? null, $colDef), ApiContext::PERSONAL_PLACEHOLDER);
+            return $entry;
+        }
+
         if ($isMultilingual && $caches) {
             $values = [];
             $fallback = [];
@@ -1524,8 +1901,9 @@ class RecordApi
      * entries and the whole history (also of deleted records) are supplied by
      * audit.history.
      */
-    private function history(int $recordId, int $truncate): array
+    private function history(int $recordId, int $truncate, int $areaId): array
     {
+        $maskFields = $this->context->maskedFields($areaId);
         $rows = $this->auditLog->historyPage('record', $recordId, self::HISTORY_MAX + 1, 0, false);
         $superuser = $this->access->isSuperuser();
         $entries = [];
@@ -1536,7 +1914,7 @@ class RecordApi
                 'action'   => (string)$row['action'],
                 'actor'    => $this->auditDiff->actorLabel($row),
                 'origin'   => (string)$row['origin'],
-                'changes'  => $this->auditDiff->plainChanges((array)($row['changes'] ?? []), $truncate, $this->context->masksEncrypted()),
+                'changes'  => $this->auditDiff->plainChanges((array)($row['changes'] ?? []), $truncate, $this->context->masksProtected(), $maskFields),
             ];
             if ($superuser) $entry['ip'] = (string)$row['ip'];
             $entries[] = $entry;
@@ -1582,14 +1960,14 @@ class RecordApi
 
     /**
      * Label of a record as text: the teaser = default field (Backend::teaser()) -
-     * masked if it is encrypted (ApiContext::maskEncrypted()).
+     * masked if it is protected (ApiContext::maskProtected(): encrypted or personal).
      *
      * @param int $areaId  area of the record, if known (0 = look it up)
      */
     private function recordLabel(int $recordId, int $areaId = 0): string
     {
         $label = $this->plainTeaser('record', $recordId);
-        if ($label === '' || !$this->context->masksEncrypted()) return $label;
+        if ($label === '' || !$this->context->masksProtected()) return $label;
         if ($areaId < 1) {
             $this->db->pushResult();
             try {
@@ -1600,23 +1978,32 @@ class RecordApi
                 $this->db->popResult();
             }
         }
-        return $areaId > 0 && $this->maskedField($this->backend->getDefaultField($areaId)) ? ApiContext::ENCRYPTED_PLACEHOLDER : $label;
+        if ($areaId < 1) return $label;
+        $defaultField = $this->backend->getDefaultField($areaId);
+        return $this->maskedField($defaultField) ? $this->context->placeholder($defaultField) : $label;
     }
 
-    /** The placeholder of a masked value (also per language) and nothing else */
+    /** A placeholder of a masked value (also per language) and nothing else */
     private function onlyPlaceholder(mixed $value): bool
     {
         if (is_array($value)) {
             $values = array_filter($value, fn($item) => $item !== null && $item !== '');
-            return $values && count(array_filter($values, fn($item) => $item === ApiContext::ENCRYPTED_PLACEHOLDER)) === count($values);
+            return $values && count(array_filter($values, fn($item) => $this->context->isPlaceholder($item))) === count($values);
         }
-        return $value === ApiContext::ENCRYPTED_PLACEHOLDER;
+        return $this->context->isPlaceholder($value);
     }
 
-    /** Is the field encrypted and the output masked (ApiContext::maskEncrypted())? */
+    /** Is the field protected and the output masked (ApiContext::isMasked())? */
     private function maskedField(array $colDef): bool
     {
-        return ($colDef['type'] ?? '') === 'encrypted' && $this->context->masksEncrypted();
+        return $colDef !== [] && $this->context->isMasked($colDef);
+    }
+
+    /** Masked value of a list cell as text: empty stays empty, otherwise the placeholder */
+    private function maskedText(array $colDef, mixed $value): string
+    {
+        $empty = $value === null || $value === '' || $value === [] || ((string)($colDef['type'] ?? '') === 'file' && $this->values->file($value) === null);
+        return $empty ? '' : $this->context->placeholder($colDef);
     }
 
     private function adminRef(int $adminId): ?array

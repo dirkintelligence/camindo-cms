@@ -207,6 +207,23 @@ fails (for example because of a missing required field), the record is not chang
 If a text itself contains the character sequence ` | ` for several content items, or the number of values does not match, the record
 is skipped with a message.
 
+### Import with the assistant
+
+With the add-on module AI assistant it also works in the chat: attach the file (CSV, XML,
+DOCX or ZIP) and write, say, “Import this into the area Articles”. The assistant
+
+1. provides the file and looks at its columns – without values,
+2. suggests the mapping of the columns to the fields and can look at sample rows
+   ***after*** the mapping; columns that are not imported, and columns with an encrypted or
+   personal target field, it sees only as placeholders,
+3. makes a ***trial run*** (new, changed, skipped) and imports only when you confirm –
+   with the same modes and rights as in the form.
+
+As always, camindo CMS checks the values only at import; the assistant then names the
+rows with errors. Large imports run in the background. In the change history the
+imported records carry the origin `llm-import`. Imports with structures (areas, fields,
+templates from an XML backup) remain reserved for superusers, also via the assistant.
+
 ## Media import
 
 With the media import, you turn a collection of files into many records in a single step – for example from a folder of product photos.

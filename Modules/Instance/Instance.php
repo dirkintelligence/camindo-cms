@@ -716,7 +716,7 @@ class Instance extends Dataset {
             'records'   => "SELECT COUNT(*) FROM `record` WHERE `instance_id` = ? AND `tmp` = 0",
             'templates' => "SELECT COUNT(*) FROM `template` `t`"
                          . " INNER JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id`"
-                         . " WHERE `a`.`instance_id` = ?",
+                         . " WHERE `a`.`instance_id` = ? AND `t`.`deleted` = 0",
         ];
         $this->db->pushResult();
         foreach ($queries as $key => $sql) {

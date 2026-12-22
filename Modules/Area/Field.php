@@ -79,6 +79,17 @@
  *                            public/file.php to frontend users from the profile
  *                            Bereichen in details.profile_area_ids.
  *
+ * PERSONAL DATA (details.personal)
+ * --------------------
+ * 1 = the content of the field may contain personal data (names, addresses,
+ * photos of people …). Offered for text fields (chars, text) and upload fields
+ * (PERSONAL_TYPES, personalAllowed()); a thumbnail field inherits it from its
+ * upload field (isPersonal()). The flag changes nothing in storage or output -
+ * it is a marking for tools that pass contents on to third parties (e.g. the
+ * assistant of the module Ai, which is not to send such contents to an external
+ * language model). Encrypted fields count as personal anyway and do not offer
+ * the switch. API: area.fields returns it as 'personal'.
+ *
  * The suffixes '1' (relation1, pointer1) mean "at most one target" - therefore set
  * the hooks set `max = 1` for them.
  *
@@ -178,6 +189,39 @@ class Field extends Dataset {
     /** Types whose fields can go into a full text - 'file': upload fields
      *  with their file name (no thumbnails, which have no own one) */
     public const FULLTEXT_SOURCE_TYPES = ['text', 'chars', 'json', 'file'];
+
+    /** Types that offer the switch details.personal (see class comment) - 'file'
+     *  only with display_type 'upload' (personalAllowed()) */
+    public const PERSONAL_TYPES = ['chars', 'text', 'file'];
+
+    /**
+     * Does a field of this type offer the switch details.personal?
+     */
+    public static function personalAllowed(string $type, string $displayType): bool
+    {
+        if (!in_array($type, self::PERSONAL_TYPES, true)) return false;
+        return $type !== 'file' || $displayType === 'upload';
+    }
+
+    /**
+     * Does the field contain personal data? details.personal of the field - for a
+     * thumbnail field that of its upload field ($parentColDef). Encrypted fields
+     * always count as personal.
+     *
+     * @param array      $colDef        field definition (row of `field` or entry of
+     *                                  virtualSchema(); details as array or JSON)
+     * @param array|null $parentColDef  for a thumbnail: definition of the upload field
+     */
+    public static function isPersonal(array $colDef, ?array $parentColDef = null): bool
+    {
+        if ((string)($colDef['type'] ?? '') === 'encrypted') return true;
+        if ((string)($colDef['display_type'] ?? '') === 'thumbnail') {
+            return $parentColDef !== null && self::isPersonal($parentColDef);
+        }
+        $details = $colDef['details'] ?? [];
+        if (!is_array($details)) $details = json_decode((string)$details, true) ?: [];
+        return !empty($details['personal']);
+    }
 
     // Areas whose full text had a just-deleted field as source
     // (hookOnDelete() -> hookOnDeleted())
@@ -554,6 +598,14 @@ class Field extends Dataset {
                 'display_type' => 'switch',
                 'label' => '#area.field_field_watermark',
                 'tooltip' => '#area.tooltip_field_watermark',
+            ],
+            // Text and upload fields: content may contain personal data
+            // (see class comment, personalAllowed())
+            'details.personal' => [
+                'type' => 'bit',
+                'display_type' => 'switch',
+                'label' => '#area.field_field_personal',
+                'tooltip' => '#area.tooltip_field_personal',
             ],
             // Profile areas whose logged-in users may see the files
             // (only with user_auth = 1; empty = nobody)
@@ -1214,6 +1266,15 @@ class Field extends Dataset {
             }
             else {
                 unset($data['details']['extension'], $data['details']['extension_options']);
+            }
+
+            // personal data: 0/1 (a switched-off switch is not sent in the POST),
+            // only for the types that offer it - thumbnails inherit it
+            if (self::personalAllowed($type, $displayType)) {
+                $data['details']['personal'] = empty($data['details']['personal']) ? 0 : 1;
+            }
+            else {
+                unset($data['details']['personal']);
             }
         }
 

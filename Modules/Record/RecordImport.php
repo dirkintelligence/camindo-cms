@@ -221,6 +221,9 @@ class RecordImport {
     /** prefix of the import directories in var/tmp */
     public const DIR_PREFIX = 'import-';
 
+    /** prefix of a handed-over file in var/tmp (handover()) */
+    public const HANDOVER_PREFIX = 'import-handover-';
+
     /** meta columns of `record` that an import file may set */
     public const META_FIELDS = ['status_id', 'online_at', 'offline_at', 'template_id', 'parent_id', 'needs_review', 'user_id'];
 
@@ -379,6 +382,48 @@ class RecordImport {
     }
 
     /**
+     * Hand a file over for prepare() without a path: written to
+     * var/tmp/import-handover-{token}/ - the token is the only reference (API:
+     * record.import_prepare handover, e.g. a file the admin attached in the chat of the
+     * module Ai). prepare() takes it from there and removes the handover; an abandoned
+     * one is removed by the cleanup of var/tmp.
+     *
+     * @param string $name  original file name (extension decides the type)
+     * @return string       token ('' = not writable or not an import type)
+     */
+    public function handover(string $data, string $name): string
+    {
+        $name = basename(str_replace('\\', '/', $name));
+        $extension = strtolower((string)pathinfo($name, PATHINFO_EXTENSION));
+        if (!in_array($extension, ['zip', 'xml', 'csv', 'docx'], true)) return '';
+        $token = $this->crypt->randomKey(24);
+        $tmpDir = (string)$this->config->get('paths.tmp_dir');
+        if (!$this->system->createDir($tmpDir, self::HANDOVER_PREFIX . $token)) return '';
+        $file = $tmpDir . '/' . self::HANDOVER_PREFIX . $token . '/' . (preg_replace('/[^A-Za-z0-9._\-]/', '_', $name) ?: 'import.' . $extension);
+        if (@file_put_contents($file, $data) === false) return '';
+        @chmod($file, 0600);
+        return $token;
+    }
+
+    /**
+     * prepare() for a handed-over file (handover()) - the handover is removed afterwards.
+     *
+     * @return array  as prepare(), plus 'name' (original name)
+     */
+    public function prepareHandover(string $token): array
+    {
+        if (!preg_match('/^[A-Za-z0-9_\-]{16,64}$/', $token)) return ['error' => $this->cms->snippet('record.error_import_no_file')];
+        $dir = (string)$this->config->get('paths.tmp_dir') . '/' . self::HANDOVER_PREFIX . $token;
+        $files = is_dir($dir) ? (glob($dir . '/*') ?: []) : [];
+        if (count($files) !== 1 || !is_file($files[0])) return ['error' => $this->cms->snippet('record.error_import_no_file')];
+        $name = basename($files[0]);
+        $result = $this->prepare($files[0], $name, false);
+        @unlink($files[0]);
+        @rmdir($dir);
+        return $result + ['name' => $name];
+    }
+
+    /**
      * Extract the zip file - entries with path traversal (zip slip) are rejected.
      * @return string  '' or error message
      */
@@ -408,6 +453,8 @@ class RecordImport {
     public function importDir(string $dirName): ?string
     {
         if (!preg_match('/^' . preg_quote(self::DIR_PREFIX, '/') . '[A-Za-z0-9_\-]+$/', $dirName)) return null;
+        // a handover (handover()) is not an import directory - it becomes one via prepare()
+        if (str_starts_with($dirName, self::HANDOVER_PREFIX)) return null;
         $dir = (string)$this->config->get('paths.tmp_dir') . '/' . $dirName;
         return is_dir($dir) ? $dir : null;
     }
@@ -1014,9 +1061,22 @@ class RecordImport {
      */
     public function run(array $job, ?callable $progress = null): array
     {
-        // audit log: mark the changes of this run as 'import' (applies to the rest
-        // of the process - a run is always the last thing a request does)
-        $this->auditLog->setContext('import');
+        // audit log: mark the changes of this run as 'import' - via the API with its
+        // channel (llm-import, scheduler-import …, as RecordBatch); afterwards the
+        // previous origin applies again
+        $previous = $this->auditLog->context();
+        $this->auditLog->setContext(in_array($previous, ['', 'import'], true) ? 'import' : $previous . '-import');
+        try {
+            return $this->_runJob($job, $progress);
+        }
+        finally {
+            $this->auditLog->setContext($previous);
+        }
+    }
+
+    /** run() without the audit context */
+    private function _runJob(array $job, ?callable $progress): array
+    {
         $result = ['total' => 0, 'done' => 0, 'failed' => 0, 'skipped' => 0, 'inserted' => 0, 'updated' => 0, 'replaced' => 0, 'items' => []];
         $type = (string)($job['type'] ?? '');
         $path = $this->filePath((string)($job['dir'] ?? ''), (string)($job['file'] ?? ''));
@@ -3367,7 +3427,7 @@ class RecordImport {
     private function _templateNameExists(string $name): bool
     {
         $this->db->pushResult();
-        $this->db->query("SELECT 1 FROM `template` WHERE `name` = ? LIMIT 1", 's', [$name]);
+        $this->db->query("SELECT 1 FROM `template` WHERE `name` = ? AND `deleted` = 0 LIMIT 1", 's', [$name]);
         $found = $this->db->num_rows > 0;
         $this->db->popResult();
         return $found;
@@ -3383,7 +3443,7 @@ class RecordImport {
             $this->db->query("SELECT `template_id` FROM `template` WHERE `template_id` = ?", 'i', [(int)$template['template_id']]);
         }
         else {
-            $this->db->query("SELECT `template_id` FROM `template` WHERE `area_id` = ? AND `name` = ?", 'is', [$areaId, (string)$template['name']]);
+            $this->db->query("SELECT `template_id` FROM `template` WHERE `area_id` = ? AND `name` = ? AND `deleted` = 0", 'is', [$areaId, (string)$template['name']]);
         }
         $id = (int)($this->db->fetchNum()[0] ?? 0);
         $this->db->popResult();
@@ -3722,6 +3782,15 @@ class RecordImport {
         }
         unset($r);
         return $rows;
+    }
+
+    /**
+     * Lines of a CSV file as arrays of cells (the same reading as the import; for the
+     * sample rows of the API, RecordImportApi).
+     */
+    public function csvRows(string $path, array $settings): array
+    {
+        return $this->_csvRows($path, $settings);
     }
 
     public function csvChar(string $input, string $default): string

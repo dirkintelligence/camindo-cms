@@ -14,9 +14,13 @@
  *     json, reltable      array
  *     text, chars …       text as stored (HTML fields: sanitized HTML)
  *     password            never (null)
- *     encrypted           plain text; with ApiContext::maskEncrypted() only "[encrypted]"
+ *     encrypted           plain text; with ApiContext::maskProtected() only "[encrypted]"
  *     file                metadata: filename, mime_type, extension, size, width,
  *                         height, language (code for multilingual files)
+ *
+ * With ApiContext::maskProtected() the values of protected fields (ApiContext::isMasked():
+ * encrypted or details.personal) come out only as the placeholder - of a file only the
+ * file name, as names like "application_jane_doe.pdf" are personal data themselves.
  *
  * "No date" (Cms::DATE_MIN) and "no end" (Cms::DATE_MAX) are null. The input
  * (input()) takes the same formats, for times with or without offset.
@@ -43,15 +47,20 @@ class ApiValues
      * Bring a value from Record::load() resp. a prepared cache entry (fromCache())
      * into the neutral format.
      *
-     * @param mixed $value   value
-     * @param array $colDef  field definition (type, display_type)
+     * @param mixed      $value         value
+     * @param array      $colDef        field definition (type, display_type, details)
+     * @param array|null $parentColDef  thumbnail: definition of the upload field (otherwise looked up)
      */
-    public function output(mixed $value, array $colDef): mixed
+    public function output(mixed $value, array $colDef, ?array $parentColDef = null): mixed
     {
         $type = (string)($colDef['type'] ?? 'text');
         if ($type === 'password' || ($colDef['display_type'] ?? '') === 'password') return null;
         if ($value === null) return null;
-        if ($type === 'encrypted' && $this->context->masksEncrypted()) return $this->context->maskedValue((string)$value);
+        if ($this->context->isMasked($colDef, $parentColDef)) {
+            $placeholder = $this->context->placeholder($colDef);
+            if ($type === 'file') return $this->maskedFile($this->file($value), $placeholder);
+            return $this->context->maskedValue(is_scalar($value) ? (string)$value : $value, $placeholder);
+        }
 
         switch ($type) {
             case 'integer':
@@ -190,7 +199,7 @@ class ApiValues
         $type = (string)($colDef['type'] ?? '');
         if ($type === 'encrypted' && is_string($value) && $value !== '') {
             // masked: not even decrypted
-            $value = $this->context->masksEncrypted() ? ApiContext::ENCRYPTED_PLACEHOLDER : $this->crypt->decrypt($value, '', false);
+            $value = $this->context->masksProtected() ? ApiContext::ENCRYPTED_PLACEHOLDER : $this->crypt->decrypt($value, '', false);
         }
         elseif ($type === 'timestampl' && is_string($value) && $this->isDate($value)) {
             // in the cache UTC - converted like Cms::fetch() to the time zone of the admin
@@ -230,6 +239,20 @@ class ApiValues
             'height'    => (int)($value['height'] ?? 0) ?: null,
             'language'  => ($languageId === null || $languageId === '') ? null : ($this->context->languageCode((int)$languageId) ?: null),
         ];
+    }
+
+    /**
+     * Metadata of a file (file()) with the file name replaced by the placeholder -
+     * size, type and dimensions stay. Multilingual: per language.
+     */
+    public function maskedFile(?array $file, string $placeholder = ApiContext::PERSONAL_PLACEHOLDER): ?array
+    {
+        if ($file === null) return null;
+        if (!array_key_exists('filename', $file)) {
+            return array_map(fn($item) => is_array($item) ? $this->maskedFile($item, $placeholder) : $item, $file);
+        }
+        if ((string)$file['filename'] !== '') $file['filename'] = $placeholder;
+        return $file;
     }
 
     /** A date, not just the placeholder for "no date" / "no end" */

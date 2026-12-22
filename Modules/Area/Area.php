@@ -905,6 +905,18 @@ class Area extends Dataset {
             ? (array)$data['override_templates']
             : $this->templateIds($areaId, 'override');
 
+        // Assignments of templates in the trash are not offered by the form - keep
+        // them, so that restoring the template brings them back (Template class comment)
+        $this->db->query(
+            "SELECT `r`.`template_id`, `r`.`selectable`, `r`.`override` FROM `rel_area_template` `r`"
+            . " INNER JOIN `template` `t` ON `t`.`template_id` = `r`.`template_id` AND `t`.`deleted` = 1"
+            . " WHERE `r`.`area_id` = ?", 'i', [$areaId]
+        );
+        foreach ($this->db->fetchAll() as $row) {
+            if (!empty($row['selectable'])) $selectableTemplates[] = (int)$row['template_id'];
+            if (!empty($row['override'])) $overrideTemplates[] = (int)$row['template_id'];
+        }
+
         $this->db->query("DELETE FROM `rel_area_template` WHERE `area_id`= ? ", 'i', [$areaId]);
 
         // The default template is always also counted among the selectable templates
@@ -1099,6 +1111,9 @@ class Area extends Dataset {
         // source directory (var/templates/{instance_id}/{name} or, for an area from
         // the trash, only its copy there - the name may be in use again).
         if ((string)($data['type'] ?? '') === 'template') {
+            // templates of the area that were in the trash on their own: their files
+            // lie under var/templates/.trash/templates
+            $this->templateFiles()->removeTrashedTemplates($areaId);
             $phpDir = $this->config->get('paths.var_dir') . '/php/' . $areaId;
             foreach ((array)glob($phpDir . '/*.php') as $file) {
                 if (is_file($file)) unlink($file);

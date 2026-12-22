@@ -671,7 +671,7 @@ class RecordBackendSearch extends RecordBackend {
         try {
             $this->db->query(
                 "SELECT DISTINCT `t`.`template_id`, `t`.`label` FROM `template` `t`"
-                . " WHERE `t`.`template_id` IN ("
+                . " WHERE `t`.`deleted` = 0 AND `t`.`template_id` IN ("
                 . "   SELECT `r`.`template_id` FROM `rel_area_template` `r` INNER JOIN `area` `a` ON `a`.`area_id` = `r`.`area_id`"
                 . "   WHERE `a`.`deleted` = 0" . $access
                 . "   UNION SELECT `a`.`default_template_id` FROM `area` `a` WHERE `a`.`deleted` = 0" . $access

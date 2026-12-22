@@ -150,7 +150,10 @@ class AreaApi
         $this->context->require();
         $this->readable($areaId);
         $list = [];
-        foreach ($this->record->virtualSchema($areaId, $withMeta) as $name => $colDef) {
+        $schema = $this->record->virtualSchema($areaId, $withMeta);
+        // field_id => definition - a thumbnail inherits details.personal from its upload field
+        $byId = array_column(array_filter($schema, fn($c) => (int)($c['field_id'] ?? 0) > 0), null, 'field_id');
+        foreach ($schema as $name => $colDef) {
             // Link fields without a readable target area are not shown by the mask
             if (!$this->record->relationTargetReadable($colDef)) continue;
             $type = (string)($colDef['type'] ?? '');
@@ -201,6 +204,8 @@ class AreaApi
                 'note'          => $this->plain((string)($colDef['note'] ?? '')) ?: null,
                 'tooltip'       => $this->plain((string)($colDef['tooltip'] ?? '')) ?: null,
                 'meta'          => (int)($colDef['meta'] ?? 0) === 1,
+                // may contain personal data (Field::isPersonal(); encrypted: always)
+                'personal'      => Field::isPersonal($colDef, $byId[(int)($colDef['parent_field_id'] ?? 0)] ?? null),
             ];
         }
         return $list;

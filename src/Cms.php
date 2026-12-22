@@ -2396,7 +2396,7 @@ class Cms {
         $sql = "SELECT `t`.`template_id`, `t`.`area_id`, `t`.`name`, `t`.`standalone`, `t`.`type`, `t`.`instance_id`"
             . " FROM `template` `t`"
             . " INNER JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id` AND `a`.`deleted` = 0"
-            . " WHERE `t`.`name` = ?";
+            . " WHERE `t`.`name` = ? AND `t`.`deleted` = 0";
         $types = 's';
         $values = [$name];
         if ($areaName !== '') {

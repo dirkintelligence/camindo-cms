@@ -817,7 +817,7 @@ class Scheduler extends Dataset {
             . " FROM `template` `t`"
             . " INNER JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id` AND `a`.`deleted` = 0"
             . " INNER JOIN `instance` `i` ON `i`.`instance_id` = `t`.`instance_id`"
-            . " WHERE `t`.`type` = 'scheduler' ORDER BY " . Instance::orderSql('i') . ", `a`.`name`, `t`.`name`"
+            . " WHERE `t`.`type` = 'scheduler' AND `t`.`deleted` = 0 ORDER BY " . Instance::orderSql('i') . ", `a`.`name`, `t`.`name`"
         );
         $rows = $this->db->fetchAll();
         $this->db->popResult();

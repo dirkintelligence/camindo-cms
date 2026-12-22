@@ -20,15 +20,22 @@
  * logged-in admin. Only then are there preview links (they hang on a
  * backend session, FrontendHandover), and logout() does not end the session.
  *
- * ENCRYPTED FIELDS MASKED
+ * PROTECTED FIELDS MASKED
  * --------------------
- * maskEncrypted(true) - e.g. the assistant of the module Ai with ai.decrypt = false:
- * the API outputs the content of fields of type encrypted only as ENCRYPTED_PLACEHOLDER
- * (ApiValues, record lists and labels, before/after in the audit history). Only the
- * output is masked - reading and saving inside work with the real values. Sending the
- * placeholder back leaves the stored value unchanged (RecordApi, DatasetWriter).
- * Searching by the value of an encrypted field still works (comparison via the HMAC,
- * the content does not come back). end() switches it off.
+ * maskProtected(true) - e.g. the assistant of the module Ai towards an external
+ * language model: the API outputs the content of protected fields only as a placeholder
+ * (ApiValues, record lists and labels, before/after in the audit history, the full text).
+ * Protected are fields of type encrypted (ENCRYPTED_PLACEHOLDER) and fields with the
+ * flag "contains personal data" (details.personal, PERSONAL_PLACEHOLDER) - see
+ * Field::isPersonal(); a thumbnail field inherits the flag of its upload field. Of a
+ * masked file only the file name is replaced, size and type remain.
+ * Only the output is masked - reading and saving inside work with the real values.
+ * Sending the placeholder back leaves the stored value unchanged (RecordApi,
+ * DatasetWriter). Searching by the value of an encrypted field still works (comparison
+ * via the HMAC, the content does not come back). end() switches it off.
+ *
+ * The decision belongs here, at the source: what the API does not output, no tool can
+ * pass on by mistake. maskEncrypted() / masksEncrypted() are the former names (aliases).
  *
  * @see Camindo\Core\Api\ApiSession   establishes the state
  * @see Camindo\Core\Api\Api          checks it before each call (require())
@@ -38,23 +45,39 @@ namespace Camindo\Core\Api;
 use Camindo\Core\Access;
 use Camindo\Core\AuditLog;
 use Camindo\Core\Cms;
+use Camindo\Core\Database;
 use Camindo\Core\InstanceCache;
+use Camindo\Core\Modules\Area\Field;
 use Camindo\Core\Session;
 
 class ApiContext
 {
     public const CHANNELS = ['llm', 'tool', 'scheduler', 'cli', 'php'];
 
-    /** Output of an encrypted value with maskEncrypted() */
+    /** Output of an encrypted value with maskProtected() */
     public const ENCRYPTED_PLACEHOLDER = '[encrypted]';
+
+    /**
+     * Output of a value of a field with details.personal with maskProtected() - plain
+     * text inside, but not passed on. Distinct from ENCRYPTED_PLACEHOLDER, so that a
+     * model can tell "encrypted, search only exact" from "readable, but withheld".
+     */
+    public const PERSONAL_PLACEHOLDER = '[personal data]';
 
     private string $channel = '';
     private bool $attached = false;
-    private bool $maskEncrypted = false;
+    private bool $maskProtected = false;
     private array $warnings = [];
+
+    /** field_id => field row (fieldById()) */
+    private array $fieldCache = [];
+
+    /** area_id => [name => placeholder, '' => placeholder of the default field or ''] */
+    private array $protectedCache = [];
 
     public function __construct(
         private Cms $cms,
+        private Database $db,
         private Session $session,
         private Access $access,
         private AuditLog $auditLog,
@@ -89,29 +112,133 @@ class ApiContext
     {
         $this->channel = '';
         $this->attached = false;
-        $this->maskEncrypted = false;
+        $this->maskProtected = false;
+        $this->fieldCache = [];
+        $this->protectedCache = [];
         $this->auditLog->setContext('');
     }
 
-    /** Output encrypted values only as ENCRYPTED_PLACEHOLDER (see class comment) */
-    public function maskEncrypted(bool $mask = true): void
+    // ====================
+    // Masking (see class comment)
+
+    /** Output protected values (encrypted, details.personal) only as a placeholder */
+    public function maskProtected(bool $mask = true): void
     {
-        $this->maskEncrypted = $mask;
+        $this->maskProtected = $mask;
     }
 
+    public function masksProtected(): bool
+    {
+        return $this->maskProtected;
+    }
+
+    /** @deprecated former name of maskProtected() */
+    public function maskEncrypted(bool $mask = true): void
+    {
+        $this->maskProtected($mask);
+    }
+
+    /** @deprecated former name of masksProtected() */
     public function masksEncrypted(): bool
     {
-        return $this->maskEncrypted;
+        return $this->masksProtected();
     }
 
     /**
-     * Masked output of an encrypted value: empty stays empty, otherwise the
-     * placeholder (also per language).
+     * Is the output of this field masked? Only with maskProtected() and only for
+     * protected fields (Field::isPersonal(): encrypted or details.personal). For a
+     * thumbnail without $parentColDef the upload field is looked up (parent_field_id).
+     *
+     * @param array      $colDef        field definition (row of `field` / virtualSchema())
+     * @param array|null $parentColDef  for a thumbnail: definition of the upload field
      */
-    public function maskedValue(mixed $value): mixed
+    public function isMasked(array $colDef, ?array $parentColDef = null): bool
     {
-        if (is_array($value)) return array_map(fn($item) => $this->maskedValue($item), $value);
-        return ($value === null || $value === '') ? $value : self::ENCRYPTED_PLACEHOLDER;
+        if (!$this->maskProtected) return false;
+        if ($parentColDef === null && (string)($colDef['display_type'] ?? '') === 'thumbnail') {
+            $parentColDef = $this->fieldById((int)($colDef['parent_field_id'] ?? 0));
+        }
+        return Field::isPersonal($colDef, $parentColDef);
+    }
+
+    /** Placeholder for a protected field: encrypted or personal data */
+    public function placeholder(array $colDef): string
+    {
+        return (string)($colDef['type'] ?? '') === 'encrypted' ? self::ENCRYPTED_PLACEHOLDER : self::PERSONAL_PLACEHOLDER;
+    }
+
+    /** One of the placeholders (and nothing else) */
+    public function isPlaceholder(mixed $value): bool
+    {
+        return $value === self::ENCRYPTED_PLACEHOLDER || $value === self::PERSONAL_PLACEHOLDER;
+    }
+
+    /**
+     * Masked output of a protected value: empty stays empty, otherwise the
+     * placeholder (also per language resp. per entry).
+     */
+    public function maskedValue(mixed $value, string $placeholder = self::ENCRYPTED_PLACEHOLDER): mixed
+    {
+        if (is_array($value)) return array_map(fn($item) => $this->maskedValue($item, $placeholder), $value);
+        return ($value === null || $value === '') ? $value : $placeholder;
+    }
+
+    /**
+     * The protected fields of an area while masking: name => placeholder. The key ''
+     * carries the placeholder of the default field (label of a record), if it is
+     * protected. Empty without maskProtected(). For values that only carry the field
+     * name (audit entries, AuditDiff::plainChanges()).
+     */
+    public function maskedFields(int $areaId): array
+    {
+        if (!$this->maskProtected || $areaId < 1) return [];
+        if (isset($this->protectedCache[$areaId])) return $this->protectedCache[$areaId];
+        $rows = [];
+        $this->db->pushResult();
+        try {
+            $this->db->query("SELECT * FROM `field` WHERE `area_id` = ? AND `deleted` = 0", 'i', [$areaId]);
+            while ($row = $this->db->fetch()) {
+                $rows[(int)$row['field_id']] = $row;
+                $this->fieldCache[(int)$row['field_id']] = $row;
+            }
+        }
+        finally {
+            $this->db->popResult();
+        }
+        $fields = [];
+        foreach ($rows as $row) {
+            $parent = $rows[(int)($row['parent_field_id'] ?? 0)] ?? null;
+            if (!$this->isMasked($row, $parent)) continue;
+            $fields[(string)$row['name']] = $this->placeholder($row);
+            // BIT column: "\x00" / "\x01" from Database::fetch()
+            $default = $row['default_field'] ?? 0;
+            if (is_string($default) && strlen($default) === 1 && ord($default) < 2) $default = ord($default);
+            if ((int)$default === 1) $fields[''] = $this->placeholder($row);
+        }
+        return $this->protectedCache[$areaId] = $fields;
+    }
+
+    /** Placeholder for the label of a record of this area (default field protected) or null */
+    public function maskedLabel(int $areaId): ?string
+    {
+        return $this->maskedFields($areaId)[''] ?? null;
+    }
+
+    /** Field row by its id (cached; null if unknown) */
+    private function fieldById(int $fieldId): ?array
+    {
+        if ($fieldId < 1) return null;
+        if (!array_key_exists($fieldId, $this->fieldCache)) {
+            $this->db->pushResult();
+            try {
+                $this->db->query("SELECT * FROM `field` WHERE `field_id` = ?", 'i', [$fieldId]);
+                $this->fieldCache[$fieldId] = $this->db->fetch() ?: null;
+            }
+            finally {
+                $this->db->popResult();
+            }
+        }
+        return $this->fieldCache[$fieldId];
     }
 
     public function active(): bool

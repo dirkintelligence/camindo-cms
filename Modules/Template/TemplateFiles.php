@@ -23,7 +23,9 @@
  *     new file {name}.cms.php        -> new entry in `template`
  *     changed file                   -> `code`/`styled_code`/`error_text` anew, PHP
  *                                       newly compiled (Template::save())
- *     file deleted                   -> template deleted (including assignments)
+ *     file deleted                   -> template deleted FINALLY (including
+ *                                       assignments) - not to the trash: whoever
+ *                                       deletes the file deletes the source code
  *     directory deleted              -> area to the trash
  *
  * Backend -> files: the form loads the source code from the file
@@ -32,6 +34,10 @@
  * the file resp. the directory (area hooks). The trash of an area lies
  * under var/templates/.trash/{area_id} - when restoring, the
  * directory moves back from there, nothing is rewritten from the database.
+ * Likewise a single template in the trash (Template::delete()): its file lies under
+ * var/templates/.trash/templates/{template_id}.cms.php (trashTemplate(),
+ * restoreTemplate()); sync() does not see it there and ignores templates with
+ * `deleted` = 1.
  *
  * Safeguard: if the whole tenant directory var/templates/{instance_id} is missing
  * (e.g. volume not mounted), sync() deletes nothing for this tenant.
@@ -62,6 +68,9 @@ class TemplateFiles {
     // Trash for area directories (soft delete); dot directories
     // are skipped by glob() in sync()
     private const TRASH_DIR = '.trash';
+    // Trash for single templates below TRASH_DIR: {template_id}.cms.php
+    // (not numeric - cannot collide with an area directory {area_id})
+    private const TRASH_TEMPLATES = 'templates';
 
     public function __construct(
         private Config $config,
@@ -249,6 +258,90 @@ class TemplateFiles {
         $this->createAreaDir($instanceId, $areaName);
     }
 
+    // ====================
+    // Single template in the trash (Template::hookOnSoftDelete() / hookOnRestore())
+
+    /** File of a template in the trash, relative to baseDir() */
+    private function trashTemplatePath(int $templateId): string
+    {
+        return self::TRASH_DIR . '/' . self::TRASH_TEMPLATES . '/' . $templateId . self::EXTENSION;
+    }
+
+    /**
+     * Move the file of a template to the trash (soft delete). sync() then
+     * no longer sees it - neither as a new file nor as a deleted one.
+     */
+    public function trashTemplate(int $templateId, int $areaId, string $name): void
+    {
+        if (($dir = $this->areaDir($areaId)) === null) return;
+        $base = $this->baseDir();
+        $file = $base . '/' . $dir . '/' . $name . self::EXTENSION;
+        if (!is_file($file)) return;
+        $this->system->createDir($base, self::TRASH_DIR . '/' . self::TRASH_TEMPLATES);
+        if (!rename($file, $base . '/' . $this->trashTemplatePath($templateId))) {
+            throw new \RuntimeException("template file {$dir}/{$name} could not be moved to the trash");
+        }
+    }
+
+    /**
+     * Source code of a template in the trash (Template::hookOnLoaded()).
+     *
+     * @return string|null  null if there is no file in the trash
+     */
+    public function readTrashedTemplate(int $templateId): ?string
+    {
+        $file = $this->baseDir() . '/' . $this->trashTemplatePath($templateId);
+        if (!is_file($file)) return null;
+        $code = file_get_contents($file);
+        return ($code === false) ? null : $code;
+    }
+
+    /**
+     * Fetch the file of a template back from the trash into its area directory.
+     * A file of the same name there (created in the meantime) is not overwritten.
+     *
+     * @return string|null  source code; null if the trash has no file or the target
+     *                      file already exists (the caller refuses the restore)
+     */
+    public function restoreTemplate(int $templateId, int $areaId, string $name): ?string
+    {
+        if (($dir = $this->areaDir($areaId)) === null) return null;
+        $base = $this->baseDir();
+        $trash = $base . '/' . $this->trashTemplatePath($templateId);
+        $target = $base . '/' . $dir . '/' . $name . self::EXTENSION;
+        if (!is_file($trash) || is_file($target)) return null;
+        $code = file_get_contents($trash);
+        if ($code === false) return null;
+        $this->system->createDir($base, $dir);
+        if (!rename($trash, $target)) return null;
+        return $code;
+    }
+
+    /**
+     * Remove the file of a template from the trash (final deletion).
+     */
+    public function removeTrashedTemplate(int $templateId): void
+    {
+        $file = $this->baseDir() . '/' . $this->trashTemplatePath($templateId);
+        if (is_file($file)) unlink($file);
+    }
+
+    /**
+     * Remove the trash files of the deleted templates of an area - before the area is
+     * finally deleted (Area::hookOnDelete()); the rows go with the area via
+     * fk_template_area_id, without Template::hookOnDelete().
+     */
+    public function removeTrashedTemplates(int $areaId): void
+    {
+        $this->db->pushResult();
+        $this->db->query("SELECT `template_id` FROM `template` WHERE `area_id` = ? AND `deleted` = 1", 'i', [$areaId]);
+        $ids = array_map('intval', $this->db->fetchColumn());
+        $this->db->popResult();
+        foreach ($ids as $templateId) {
+            $this->removeTrashedTemplate($templateId);
+        }
+    }
+
     /** Remove a directory with its files (one level) */
     private function removeDir(string $dir): void
     {
@@ -308,7 +401,7 @@ class TemplateFiles {
             $this->db->query(
                 "SELECT `t`.`template_id`, `t`.`area_id`, `t`.`name`, `t`.`code` FROM `template` `t`"
                 . " INNER JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id`"
-                . " WHERE `a`.`type` = 'template' AND `a`.`deleted` = 0"
+                . " WHERE `a`.`type` = 'template' AND `a`.`deleted` = 0 AND `t`.`deleted` = 0"
             );
             $templates = [];   // area_id => [name => [template_id, code]]
             foreach ($this->db->fetchAll() as $row) {
@@ -385,8 +478,9 @@ class TemplateFiles {
                 }
                 foreach ($templates[$areaId] ?? [] as $name => $row) {
                     if (is_file($base . '/' . $path . '/' . $name . self::EXTENSION)) continue;
-                    // File deleted -> delete template
-                    if ($this->template->delete($row['template_id'])) {
+                    // File deleted -> delete template finally (not to the trash,
+                    // see class comment)
+                    if ($this->template->purge($row['template_id'])) {
                         $result['templates_deleted']++;
                     }
                     else {

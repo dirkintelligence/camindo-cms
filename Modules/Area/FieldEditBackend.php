@@ -199,6 +199,14 @@ class FieldEditBackend extends FieldBackend {
             ) = $this->_visibilityUnserialize($this->data);
         }
 
+        // details.personal: a switched-off switch is not in the POST - without
+        // any other details input the old value would stay (Field::hookOnSave()
+        // normalizes it to 0/1)
+        if (Field::personalAllowed((string)$this->data['type'], (string)($this->data['display_type'] ?? ''))) {
+            if (!is_array($this->data['details'] ?? null)) $this->data['details'] = [];
+            $this->data['details']['personal'] = empty($this->data['details']['personal']) ? 0 : 1;
+        }
+
         // pattern
         // remove ^.. and ..$
         $pattern = (string) ($this->data['pattern'] ?? '');
@@ -642,6 +650,18 @@ class FieldEditBackend extends FieldBackend {
                     'id' => $this->id,
                 ]);
             }
+        }
+
+        // personal data (text and upload fields, Field::personalAllowed())
+        // --------------------
+        // Without the field, the placeholder {data_details_personal} stays empty
+        // (encrypted, json, time and meta fields).
+        if (!$isMeta && Field::personalAllowed($type, $displayType)) {
+            $this->backend->formField($this->field, [
+                'name' => 'details.personal',
+                'value' => (int)($this->data['details']['personal'] ?? 0),
+                'id' => $this->id,
+            ]);
         }
 
         // min + operator

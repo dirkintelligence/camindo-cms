@@ -4,10 +4,12 @@
  *
  * Entry points (scripts in backend/):
  *
- *     index.php   -> list()      own deleted records; superusers additionally
- *                                deleted areas and input fields and, on request
- *                                (?all=1), the records of all administrators
- *                 -> restore()   function=restore, table=record|area|field, id - POST only
+ *     index.php   -> list()      own deleted records and (module Templates) templates;
+ *                                superusers additionally deleted areas and input fields
+ *                                and, on request (?all=1), the records and templates of
+ *                                all administrators
+ *                 -> restore()   function=restore, table=record|area|field|template, id
+ *                                - POST only
  *
  * Also the start page widget widget() (settings.php 'widget'): the number of
  * entries and a button to the list.
@@ -90,6 +92,14 @@ class TrashBackend {
         ]);
         echo $this->_recordTable($this->trash->records($all, Trash::MAX_ENTRIES + 1), $all);
 
+        // Templates (module Templates)
+        if ($this->backend->access()->module('Template')) {
+            echo $this->backend->template('headline4_mt', [
+                '{text}' => htmlspecialchars($this->cms->snippet($all ? 'trash.headline_templates_all' : 'trash.headline_templates')),
+            ]);
+            echo $this->_templateTable($this->trash->templates($all, Trash::MAX_ENTRIES + 1), $all);
+        }
+
         // Areas (superusers)
         if ($isSuperuser) {
             echo $this->backend->template('headline4_mt', [
@@ -113,7 +123,7 @@ class TrashBackend {
     public function widget(): string
     {
         $counts = $this->trash->counts();
-        $total = $counts['records'] + $counts['areas'] + $counts['fields'];
+        $total = $counts['records'] + $counts['areas'] + $counts['fields'] + $counts['templates'];
         if ($total === 0) {
             return $this->backend->template('alert_success', [
                 '{text}' => htmlspecialchars($this->cms->snippet('trash.widget_empty')),
@@ -126,6 +136,9 @@ class TrashBackend {
         }
         if ($counts['fields'] > 0) {
             $text .= ' ' . $this->cms->snippet('trash.widget_fields', ['count' => $counts['fields']]);
+        }
+        if ($counts['templates'] > 0) {
+            $text .= ' ' . $this->cms->snippet('trash.widget_templates', ['count' => $counts['templates']]);
         }
         return $this->backend->template('trash.widget', [
             '{number}' => (string)$total,
@@ -149,8 +162,9 @@ class TrashBackend {
         switch ($result) {
             case 'restored':
                 $this->backend->balloon('success', $this->cms->snippet(match ($table) {
-                    'area'  => 'trash.message_area_restored',
-                    'field' => 'trash.message_field_restored',
+                    'area'     => 'trash.message_area_restored',
+                    'field'    => 'trash.message_field_restored',
+                    'template' => 'trash.message_template_restored',
                     default => 'trash.message_record_restored',
                 }));
                 break;
@@ -322,6 +336,47 @@ class TrashBackend {
                 htmlspecialchars($this->cms->_formatDate($this->trash->expiresAt((string)$row['changed_at']))),
                 $this->_restoreForm('field', (int)$row['field_id'], $all, 'trash.confirm_restore_field'),
             ]);
+        }
+        return $this->_table($columns, $tableRows, $more);
+    }
+
+    /**
+     * Table of the deleted templates.
+     *
+     * @param bool $all  show column "Deleted by"
+     */
+    private function _templateTable(array $rows, bool $all): string
+    {
+        if (!$rows) {
+            return $this->backend->template('alert_success', [
+                '{text}' => htmlspecialchars($this->cms->snippet('trash.note_no_templates')),
+            ]);
+        }
+        $more = count($rows) > Trash::MAX_ENTRIES;
+        $rows = array_slice($rows, 0, Trash::MAX_ENTRIES);
+
+        $columns = ['column_deleted_at', 'column_template', 'column_area'];
+        if ($all) $columns[] = 'column_deleted_by';
+        $columns[] = 'column_expires';
+        $columns[] = '';   // "Restore" button
+
+        $tableRows = '';
+        foreach ($rows as $row) {
+            $areaData = $this->backend->areaData((int)$row['area_id']) ?? [];
+            $label = (string)$row['label'] !== '' ? $this->cms->textOrSnippet((string)$row['label']) : (string)$row['name'];
+            $label = htmlspecialchars($label) . ' ' . $this->backend->template('small-nowrap', [
+                '{text}' => htmlspecialchars((string)$row['name']),
+            ]);
+            $cells = [
+                $this->_date((string)$row['changed_at']),
+                $label,
+                $this->backend->template('icon', ['{name}' => htmlspecialchars((string)($areaData['icon'] ?? ''))])
+                    . ' ' . htmlspecialchars($this->cms->textOrSnippet((string)($areaData['label'] ?? ''))),
+            ];
+            if ($all) $cells[] = htmlspecialchars($this->_adminName((int)$row['changed_by']));
+            $cells[] = htmlspecialchars($this->cms->_formatDate($this->trash->expiresAt((string)$row['changed_at'])));
+            $cells[] = $this->_restoreForm('template', (int)$row['template_id'], $all, 'trash.confirm_restore_template');
+            $tableRows .= $this->_row($cells);
         }
         return $this->_table($columns, $tableRows, $more);
     }

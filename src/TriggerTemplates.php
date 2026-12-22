@@ -224,7 +224,7 @@ class TriggerTemplates
 
         // Compiled file
         $this->db->pushResult();
-        $this->db->query("SELECT `area_id`, `name` FROM `template` WHERE `template_id` = ?", 'i', [$templateId]);
+        $this->db->query("SELECT `area_id`, `name` FROM `template` WHERE `template_id` = ? AND `deleted` = 0", 'i', [$templateId]);
         $row = $this->db->fetchNum();
         $this->db->popResult();
         if (!$row) return null;

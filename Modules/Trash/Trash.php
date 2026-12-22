@@ -1,6 +1,6 @@
 <?php
 /**
- * Trash: find and restore deleted records and areas.
+ * Trash: find and restore deleted records, areas, input fields and templates.
  * Instance name in the code: $trash.
  *
  * The module has no table of its own. "In the trash" is everything with `deleted` = 1;
@@ -32,6 +32,13 @@
  *     of the same operation: thumbnail fields of a deleted upload field, relation
  *     fields of a deleted target area. Of a relation and its counter field (deleted
  *     together, see Field::hookOnSoftDelete()) only the one with the smaller id appears.
+ * Templates
+ *     `deleted` = 1, the template area not deleted, write right on the template area
+ *     (Access::templateWrite()). Like records: without 'all' only what the
+ *     administrator deleted themselves. Restoring: Template::hookOnRestore() - refused
+ *     if a live template of the area carries the name in the meantime. A template
+ *     whose source file was deleted in var/templates never comes here
+ *     (TemplateFiles::sync() deletes it finally).
  *
  * Most recent deletion first. Permanently deleted after admin.trash_retention_days
  * (scheduler task trash, ToolDatabase::purgeTrash()) - expiresAt() gives the day.
@@ -74,6 +81,7 @@ use Camindo\Core\System;
 use Camindo\Core\Modules\Area\Area;
 use Camindo\Core\Modules\Area\Field;
 use Camindo\Core\Modules\Record\Record;
+use Camindo\Core\Modules\Template\Template;
 
 class Trash {
 
@@ -94,6 +102,7 @@ class Trash {
         private Record $record,
         private Area $area,
         private Field $field,
+        private Template $template,
     )
     {}
 
@@ -191,6 +200,36 @@ class Trash {
     }
 
     /**
+     * Deleted templates (see class comment) - with write right on the template area.
+     *
+     * @param bool $all  true: all administrators (superusers only, otherwise ignored)
+     * @return array  rows: template_id, area_id, instance_id, name, label, type,
+     *                changed_by, changed_at (UTC)
+     */
+    public function templates(bool $all = false, int $limit = self::MAX_ENTRIES): array
+    {
+        [$where, $types, $values] = $this->templateConditions($all);
+        $this->db->pushResult();
+        $this->db->query(
+            "SELECT `t`.`template_id`, `t`.`area_id`, `t`.`instance_id`, `t`.`name`, `t`.`label`, `t`.`type`,"
+            . " `t`.`changed_by`, `t`.`changed_at`"
+            . " FROM `template` `t` JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id` AND `a`.`deleted` = 0"
+            . " WHERE " . $where
+            . " ORDER BY `t`.`changed_at` DESC, `t`.`template_id` DESC",
+            $types, $values
+        );
+        $rows = [];
+        $access = $this->backend->access();
+        while ($row = $this->db->fetch()) {
+            if (!$access->templateWrite((int)$row['area_id'])) continue;
+            $rows[] = $row;
+            if (count($rows) >= max(1, $limit)) break;
+        }
+        $this->db->popResult();
+        return $rows;
+    }
+
+    /**
      * Deleted records whose default field (`data_dft`) matches a LIKE pattern in the
      * preferred language version of the administrator (Cms::languageExpr(), as in the
      * record lists) - for the quick search (StartQuickSearch). Same roots as records():
@@ -227,7 +266,7 @@ class Trash {
      * Number of entries for the widget: own records plus - for superusers -
      * deleted areas and input fields. Roots are counted, i.e. what the list shows.
      *
-     * @return array  ['records' => int, 'areas' => int, 'fields' => int]
+     * @return array  ['records' => int, 'areas' => int, 'fields' => int, 'templates' => int]
      */
     public function counts(): array
     {
@@ -241,6 +280,9 @@ class Trash {
             $types, $values
         );
         $records = (int)($this->db->fetchNum()[0] ?? 0);
+        $this->db->popResult();
+        $templates = count($this->templates(false));
+        $this->db->pushResult();
         $areas = 0;
         $fields = 0;
         if ($this->backend->isSuperuser()) {
@@ -253,7 +295,7 @@ class Trash {
             $fields = (int)($this->db->fetchNum()[0] ?? 0);
         }
         $this->db->popResult();
-        return ['records' => $records, 'areas' => $areas, 'fields' => $fields];
+        return ['records' => $records, 'areas' => $areas, 'fields' => $fields, 'templates' => $templates];
     }
 
     /**
@@ -299,11 +341,25 @@ class Trash {
      * Is the entry in the list for the logged-in administrator? Only then may it
      * be restored via the module.
      *
-     * @param string $table  'record' | 'area' | 'field'
+     * @param string $table  'record' | 'area' | 'field' | 'template'
      */
     public function restorable(string $table, int $id): bool
     {
         if ($id < 1) return false;
+        if ($table === 'template') {
+            // Superusers may also restore templates of other administrators
+            [$where, $types, $values] = $this->templateConditions($this->backend->isSuperuser());
+            $this->db->pushResult();
+            $this->db->query(
+                "SELECT `t`.`area_id` FROM `template` `t`"
+                . " JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id` AND `a`.`deleted` = 0"
+                . " WHERE " . $where . " AND `t`.`template_id` = ?",
+                $types . 'i', array_merge($values, [$id])
+            );
+            $areaId = (int)($this->db->fetchNum()[0] ?? 0);
+            $this->db->popResult();
+            return $areaId > 0 && $this->backend->access()->templateWrite($areaId);
+        }
         if ($table === 'field') {
             if (!$this->backend->isSuperuser()) return false;
             $this->db->pushResult();
@@ -347,7 +403,7 @@ class Trash {
     /**
      * Restore an entry together with its branch or its records.
      *
-     * @param string $table  'record' | 'area' | 'field'
+     * @param string $table  'record' | 'area' | 'field' | 'template'
      * @return string        'restored' | 'background' | 'failed' (message in Cms::errors)
      *                       | 'denied' (not in the list of the administrator)
      *                       | 'edit' (single record with conflicts: open its input mask)
@@ -358,6 +414,12 @@ class Trash {
     {
         $this->conflicts = [];
         if (!$this->restorable($table, $id)) return 'denied';
+
+        // Template: name conflict and the like are checked by Template::hookOnRestore()
+        // (message in Cms::errors)
+        if ($table === 'template') {
+            return $this->template->restore($id) ? 'restored' : 'failed';
+        }
 
         // values taken in the meantime (see class comment)
         if ($table !== 'field') {
@@ -465,6 +527,26 @@ class Trash {
             . "     JOIN `area` `ca` ON `ca`.`area_id` = `cf`.`area_id` AND `ca`.`deleted` = 0"
             . "     WHERE `cf`.`field_id` = `f`.`rel_field_id` AND `cf`.`field_id` < `f`.`field_id`"
             . "     AND `cf`.`deleted` = 1 AND `cf`.`changed_at` = `f`.`changed_at`)";
+    }
+
+    /**
+     * WHERE condition of the template list (aliases t = template, a = area - the
+     * template area, joined live). The write right per area is checked by the caller.
+     *
+     * @param bool $all  true: all administrators - only effective for superusers
+     * @return array     [sql, bindTypes, values]
+     */
+    private function templateConditions(bool $all): array
+    {
+        $where = "`t`.`deleted` = 1";
+        $types = '';
+        $values = [];
+        if (!$all || !$this->backend->isSuperuser()) {
+            $where .= " AND `t`.`changed_by` = ?";
+            $types .= 'i';
+            $values[] = (int)$this->session->get('admin_id');
+        }
+        return [$where, $types, $values];
     }
 
     /**

@@ -31,6 +31,8 @@ class ApiException extends \RuntimeException
     public const VALIDATION      = 'validation';
     /** unknown method, unknown/missing/wrongly typed parameter */
     public const INVALID_PARAM   = 'invalid_param';
+    /** the content is protected (ApiContext::maskProtected(): encrypted or personal data) */
+    public const PERSONAL_DATA   = 'personal_data';
     public const INTERNAL        = 'internal';
 
     /**

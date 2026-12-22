@@ -1181,6 +1181,7 @@ CREATE TABLE `template` (
   `created_at` datetime(3) NOT NULL,
   `changed_at` datetime(3) NOT NULL,
   `standalone` bit(1) NOT NULL DEFAULT b'0',
+  `deleted` bit(1) NOT NULL DEFAULT b'0',
   PRIMARY KEY (`template_id`),
   KEY `fk_template_created_by` (`created_by`),
   KEY `fk_template_changed_by` (`changed_by`),

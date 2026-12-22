@@ -86,13 +86,21 @@ minute (and immediately via the button “Refresh” of the template lists):
 |---|---|
 | new file | new template is created |
 | file changed | the template content is read in again |
-| file renamed | the old template is deleted, a new one is created |
-| file deleted | template is deleted – including its assignments |
+| file renamed | the old template is deleted permanently, a new one is created |
+| file deleted | template is deleted ***permanently*** – including its assignments, without the trash |
 | new directory | new template area is created |
 
 Conversely, the back end writes every change back to the file.  
 ![warning](../_/warning.svg) It is better to rename templates in the back end: in the file system,
 renaming means “delete and create anew”, and the assignments are lost.
+
+If you delete a template ***in the back end***, by contrast, it goes to the
+[trash](./10-modules.md#trash): the frontend no longer uses it, its name becomes free in the
+template area, but its assignments to content areas, triggers and scheduler tasks are kept.
+While it is in the trash, they behave like a missing template. Restoring makes them apply
+again – provided the template area is not deleted and no other template carries the same
+name in the meantime. During this time the source file lies under
+`var/templates/.trash/templates/{template_id}.cms.php`.
 
 ## Overview templates
 

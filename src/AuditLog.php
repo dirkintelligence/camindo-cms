@@ -93,7 +93,9 @@ namespace Camindo\Core;
 
 class AuditLog {
 
-    public const ACTIONS = ['create', 'update', 'delete', 'restore', 'purge', 'login', 'login_failed', 'logout', 'export', 'privacy'];
+    // file_transfer: a file went to a third party (module Ai: file__read - name, size,
+    // confirmation; never the content)
+    public const ACTIONS = ['create', 'update', 'delete', 'restore', 'purge', 'login', 'login_failed', 'logout', 'export', 'privacy', 'file_transfer'];
 
     /** Result of the check (scheduler task auditverify) under var/cache */
     public const VERIFY_FILE = 'audit-verify.json';

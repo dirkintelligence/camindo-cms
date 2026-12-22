@@ -997,7 +997,7 @@ class Page {
      */
     public function renderScheduled(int $templateId, int $languageId, int $lastRun, int $thisRun, int $taskId = 0): string
     {
-        $this->db->query("SELECT `instance_id`, `type` FROM `template` WHERE `template_id` = ?", 'i', [$templateId]);
+        $this->db->query("SELECT `instance_id`, `type` FROM `template` WHERE `template_id` = ? AND `deleted` = 0", 'i', [$templateId]);
         $row = $this->db->fetch();
         if (!$row || (string)$row['type'] !== 'scheduler') {
             throw new \RuntimeException("template $templateId is not a scheduler template");
@@ -1335,7 +1335,7 @@ class Page {
      */
     private function getTemplateFile(int $templateId): string
     {
-        $this->db->query("SELECT `area_id`, `name` FROM `template` WHERE `template_id` = ?", 'i', [$templateId]);
+        $this->db->query("SELECT `area_id`, `name` FROM `template` WHERE `template_id` = ? AND `deleted` = 0", 'i', [$templateId]);
         if ($this->db->num_rows > 0) {
             [$areaId, $name] = $this->db->fetchNum();
             $this->templateName = $name; // but $this->urlTemplate stays false
@@ -1355,7 +1355,7 @@ class Page {
         $this->db->query(
             "SELECT `a`.`name`, `t`.`name` FROM `template` `t`"
             . " INNER JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id`"
-            . " WHERE `t`.`template_id` = ?",
+            . " WHERE `t`.`template_id` = ? AND `t`.`deleted` = 0",
             'i', [$templateId]
         );
         if ($this->db->num_rows > 0) {

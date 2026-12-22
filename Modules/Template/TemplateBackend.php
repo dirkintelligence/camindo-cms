@@ -158,7 +158,7 @@ class TemplateBackend {
         $this->db->query(
             "SELECT `t`.`template_id`, `t`.`area_id`, `t`.`name`, `t`.`error_text`, `a`.`name` AS `area_name`"
             . " FROM `template` `t` INNER JOIN `area` `a` ON `a`.`area_id` = `t`.`area_id` AND `a`.`deleted` = 0"
-            . " WHERE `t`.`error_text` <> '' ORDER BY `a`.`name`, `t`.`name`"
+            . " WHERE `t`.`error_text` <> '' AND `t`.`deleted` = 0 ORDER BY `a`.`name`, `t`.`name`"
         );
         $items = [];
         $more = 0;
@@ -2095,7 +2095,7 @@ class TemplateBackend {
     public function loadTemplateAssignment(int $areaId):array
     {
         $sql = "SELECT `template`.`name`, `template`.`label`, `r`.* FROM `rel_area_template` `r`"
-        ." LEFT JOIN `template` ON `r`.`template_id` = `template`.`template_id`"
+        ." INNER JOIN `template` ON `r`.`template_id` = `template`.`template_id` AND `template`.`deleted` = 0"
         ." WHERE `r`.`area_id` = ?"
         ." ORDER BY `template`.`name` ASC";
         $this->db->query($sql, 'i', [$areaId]);

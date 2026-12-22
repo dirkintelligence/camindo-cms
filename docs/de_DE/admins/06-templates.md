@@ -91,13 +91,22 @@ dem Backend ab (und sofort über die Schaltfläche „Aktualisieren“ der Templ
 |---|---|
 | neue Datei | neues Template wird erstellt |
 | Datei geändert | der Template-Inhalt wird neu eingelesen |
-| Datei umbenannt | das alte Template wird gelöscht, ein neues erstellt |
-| Datei gelöscht | Template wird gelöscht – samt Zuweisungen |
+| Datei umbenannt | das alte Template wird endgültig gelöscht, ein neues erstellt |
+| Datei gelöscht | Template wird ***endgültig*** gelöscht – samt Zuweisungen, ohne Papierkorb |
 | neues Verzeichnis | neuer Template-Bereich wird erstellt |
 
 Umgekehrt schreibt das Backend jede Änderung in die Datei zurück.  
 ![warning](../_/warning.svg) Benennen Sie Templates besser im Backend um: Im Dateisystem ist
 Umbenennen „Löschen und neu anlegen“, und die Zuweisungen gehen verloren.
+
+Löschen Sie ein Template dagegen ***im Backend***, kommt es in den
+[Papierkorb](./10-module.md#papierkorb): Das Frontend verwendet es nicht mehr, sein Name
+ist im Template-Bereich wieder frei, seine Zuweisungen an Inhaltsbereiche, Trigger und
+Zeitplaner-Aufgaben bleiben aber erhalten. Solange es im Papierkorb liegt, verhalten sie
+sich wie ein fehlendes Template. Beim Wiederherstellen gelten sie wieder – vorausgesetzt,
+der Template-Bereich ist nicht gelöscht und kein anderes Template trägt inzwischen
+denselben Namen. Die Quelldatei liegt in dieser Zeit unter
+`var/templates/.trash/templates/{template_id}.cms.php`.
 
 ## Übersichts-Templates
 

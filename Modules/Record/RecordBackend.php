@@ -599,7 +599,7 @@ abstract class RecordBackend {
         $options = ['' => $this->cms->snippet('record.default_template_label')];
         $sql = "SELECT `template`.`template_id`, COALESCE(NULLIF(`template`.`label`, ''), `template`.`name`) AS `title`"
         ." FROM `rel_area_template` `r`"
-        ." INNER JOIN `template` ON `r`.`template_id` = `template`.`template_id`"
+        ." INNER JOIN `template` ON `r`.`template_id` = `template`.`template_id` AND `template`.`deleted` = 0"
         ." WHERE `r`.`area_id` = ? AND `r`.`selectable` = 1"
         ." ORDER BY `title` ASC";
         $this->db->query($sql, 'i', [$this->areaId]);

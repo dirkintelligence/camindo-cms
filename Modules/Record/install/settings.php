@@ -14,7 +14,7 @@ return [
 // They are enforced in the backend classes of the module (Access::moduleRight()).
 // XML import/export (backup format, also global) stays reserved for the superuser.
 // API classes (Camindo\Core\Api\Api, relative to the module namespace)
-'api' => ['RecordApi'],
+'api' => ['RecordApi', 'RecordImportApi'],
 'access' => [
     'import_csv' => 'record.access_import_csv',
     'import_media' => 'record.access_import_media',

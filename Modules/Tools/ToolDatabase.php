@@ -54,6 +54,7 @@ use Camindo\Core\Dataset;
 use Camindo\Core\Modules\Record\Record;
 use Camindo\Core\Modules\Area\Area;
 use Camindo\Core\Modules\Area\Field;
+use Camindo\Core\Modules\Template\Template;
 
 class ToolDatabase {
 
@@ -70,7 +71,8 @@ class ToolDatabase {
         protected Cms $cms,
         protected Record $record,
         protected Area $area,
-        protected Field $field
+        protected Field $field,
+        protected Template $template
     )
     {
     }
@@ -92,12 +94,14 @@ class ToolDatabase {
         // Cut-off date in UTC - changed_at is also stored in UTC
         $expirationDate = gmdate('Y-m-d H:i:s', time() - 86400 * $days);
 
-        $result = ['record' => 0, 'field' => 0, 'area' => 0, 'errors' => []];
+        $result = ['record' => 0, 'field' => 0, 'template' => 0, 'area' => 0, 'errors' => []];
 
-        // First the content, then the input fields, then the areas
-        $result['record'] = $this->purgeTable($this->record, $expirationDate, $result['errors']);
-        $result['field']  = $this->purgeTable($this->field,  $expirationDate, $result['errors']);
-        $result['area']   = $this->purgeTable($this->area,   $expirationDate, $result['errors']);
+        // First the content, then the input fields and templates, then the areas
+        // (an area takes its templates along via foreign key - without their hook)
+        $result['record']   = $this->purgeTable($this->record,   $expirationDate, $result['errors']);
+        $result['field']    = $this->purgeTable($this->field,    $expirationDate, $result['errors']);
+        $result['template'] = $this->purgeTable($this->template, $expirationDate, $result['errors']);
+        $result['area']     = $this->purgeTable($this->area,     $expirationDate, $result['errors']);
         // Counter and thumbnail fields go with their field via foreign key -
         // without their own hookOnDeleted(), their names would stay in `fieldname`
         if ($result['field'] > 0) $this->field->cleanupFieldname();

@@ -44,11 +44,26 @@
  * writeThumbnails() (details.manual_crop) - also with every later regeneration, until
  * a new upload.
  *
+ * The work (load and check, lock, render, save) is done by ImageEditService - the
+ * same code as for the API (record.image_edit, record.thumbnail_crop); this class is the
+ * interface: layer, ajax, the temporary preview of the session.
+ *
+ * @see ImageEditService
  * @see Camindo\Core\Processors\Magick\Magick::renderEdit()
  * @see Camindo\Core\VirtualFieldsTrait::regenerateThumbnails()
  */
 namespace Camindo\Core\Modules\Record;
 
+use Camindo\Core\Backend;
+use Camindo\Core\Cms;
+use Camindo\Core\Config;
+use Camindo\Core\Crypt;
+use Camindo\Core\Database;
+use Camindo\Core\InstanceCache;
+use Camindo\Core\MassDeletion;
+use Camindo\Core\Session;
+use Camindo\Core\System;
+use Camindo\Core\Modules\Area\Area;
 use Camindo\Core\Processors\Magick\Magick;
 
 class RecordBackendImageEdit extends RecordBackend {
@@ -59,8 +74,26 @@ class RecordBackendImageEdit extends RecordBackend {
     /** Temporary previews older than this are removed when a layer opens */
     protected const PREVIEW_MAX_AGE = 86400;
 
-    /** Snippet of a watermark problem while saving (_saveEdit()), '' = none */
-    private string $watermarkWarning = '';
+    public function __construct(
+        Config $config,
+        Backend $backend,
+        Crypt $crypt,
+        Session $session,
+        Database $db,
+        System $system,
+        Cms $cms,
+        MassDeletion $massDeletion,
+        Area $area,
+        Record $record,
+        InstanceCache $instanceCache,
+        RecordService $service,
+        RecordPresenter $presenter,
+        private ImageEditService $imageEdit,
+    )
+    {
+        parent::__construct($config, $backend, $crypt, $session, $db, $system, $cms, $massDeletion, $area, $record,
+            $instanceCache, $service, $presenter);
+    }
 
     // ====================
     // Info page
@@ -80,7 +113,7 @@ class RecordBackendImageEdit extends RecordBackend {
         if (empty($value['size']) || !empty($value['token']) || !empty($value['temporary'])) return '';
         $fieldId = (int)($colDef['field_id'] ?? 0);
         if ($fieldId < 1) return '';
-        $mode = $this->_mode($colDef, (array)$value, $id, $fileLanguageId);
+        $mode = $this->imageEdit->mode($colDef, (array)$value, $id, $fileLanguageId);
         if ($mode === null) return '';
         $url = 'Record/record_image_edit.php?id=' . $id . '&field_id=' . $fieldId
             . '&lang=' . ($fileLanguageId === null ? '' : $fileLanguageId);
@@ -89,50 +122,6 @@ class RecordBackendImageEdit extends RecordBackend {
             '{label}' => $mode === 'edit' ? '{#record.image_edit_link}' : '{#record.image_crop_link}',
             '{script}' => 'cApp.layers.add(' . $this->backend->jsString($url) . ')',
         ]);
-    }
-
-    /**
-     * Which editing does a file allow: 'edit' (upload field), 'crop' (thumbnail field
-     * of an ImageMagick converter with target width and/or height), null = none.
-     */
-    private function _mode(array $colDef, array $value, int $id, ?int $fileLanguageId): ?string
-    {
-        if (($colDef['type'] ?? '') !== 'file') return null;
-        $magick = $this->record->magickProcessor();
-        if ($magick === null) return null;
-        $mime = (string)($value['mime_type'] ?? '');
-        $extension = (string)($value['extension'] ?? '');
-        if (($colDef['display_type'] ?? '') !== 'thumbnail') {
-            return $magick->canEdit($mime, $extension) ? 'edit' : null;
-        }
-        return $this->_cropTarget($colDef, $id, $fileLanguageId) !== null ? 'crop' : null;
-    }
-
-    /**
-     * Thumbnail field: source file and target size, if a section can be chosen.
-     *
-     * @return array|null  ['parent' => `data_fil` row of the source, 'parent_field_id',
-     *                      'width', 'height' (target size of the converter)]
-     */
-    private function _cropTarget(array $colDef, int $id, ?int $fileLanguageId): ?array
-    {
-        $parentFieldId = (int)($colDef['parent_field_id'] ?? 0);
-        if ($parentFieldId < 1) return null;
-        $parent = $this->record->fileRow($id, $parentFieldId, $fileLanguageId);
-        if (!$parent || empty($parent['size']) || (string)($parent['token'] ?? '') !== '') return null;
-        $mime = (string)$parent['mime_type'];
-        $extension = (string)$parent['extension'];
-        $converter = $this->record->effectiveConverter((int)$colDef['field_id'], $mime, $extension);
-        if ($converter === null || !($converter['instance'] instanceof Magick)) return null;
-        $details = (array)$converter['details'];
-        $width = (int)($details['width'] ?? 0);
-        $height = (int)($details['height'] ?? 0);
-        // target width and/or height in pixels (only one: the box keeps the aspect
-        // ratio of the source)
-        if (($width < 1 && $height < 1) || ($details['unit'] ?? 'px') === 'percent') return null;
-        if (!$converter['instance']->canCrop($mime, $extension)) return null;
-        return ['parent' => $parent, 'parent_field_id' => $parentFieldId, 'width' => $width, 'height' => $height,
-            'resize_when' => (string)($details['resize_when'] ?? 'always'), 'max_pixels' => (int)($details['max_pixels'] ?? 0)];
     }
 
     // ====================
@@ -194,11 +183,7 @@ class RecordBackendImageEdit extends RecordBackend {
                 . ': ' . $label),
         ]);
 
-        $crop = null;
-        if (!$isEdit) {
-            $data = json_decode((string)($target['row']['data'] ?? ''), true);
-            $crop = is_array($data['crop'] ?? null) ? Magick::normalizeCrop($data['crop']) : null;
-        }
+        $crop = $isEdit ? null : $this->imageEdit->storedCrop($target);
         $toolbar = $isEdit
             ? $this->backend->template('record.image_edit_toolbar', [
                 '{gamma}' => (string)$edit['gamma'],
@@ -279,7 +264,7 @@ class RecordBackendImageEdit extends RecordBackend {
         }
         // still our lock? (someone else may have lifted it in the input mask, or it is
         // outdated) - every step renews it
-        if (!$this->record->lockHeld($lockId, $target['id'])) {
+        if (!$this->imageEdit->lockHeld($lockId, $target['id'])) {
             echo json_encode(['ok' => false, 'error' => $this->cms->snippet('record.error_image_edit_lock_lost')]);
             return;
         }
@@ -299,8 +284,8 @@ class RecordBackendImageEdit extends RecordBackend {
 
             case 'save':
                 $ok = $target['mode'] === 'edit'
-                    ? $this->_saveEdit($target, Magick::normalizeEdit($input))
-                    : $this->_saveCrop($target, is_array($input['crop'] ?? null) ? Magick::normalizeCrop($input['crop']) : null);
+                    ? $this->imageEdit->saveEdit($target, Magick::normalizeEdit($input))
+                    : $this->imageEdit->saveCrop($target, is_array($input['crop'] ?? null) ? Magick::normalizeCrop($input['crop']) : null);
                 @unlink($this->_previewFile($target));
                 if (!$ok) {
                     echo json_encode(['ok' => false, 'error' => strip_tags($this->cms->errorMsg())]);
@@ -309,8 +294,8 @@ class RecordBackendImageEdit extends RecordBackend {
                 $this->_releaseLock($lockId, $target['id']);
                 // files kept without (or with a too weak) watermark: saving went on
                 $warnings = [];
-                if ($this->watermarkWarning !== '') {
-                    $warnings[] = str_replace('{label}', htmlspecialchars($this->cms->textOrSnippet((string)($target['colDef']['label'] ?? ''))), $this->cms->snippet($this->watermarkWarning));
+                if ($this->imageEdit->watermarkWarning() !== '') {
+                    $warnings[] = str_replace('{label}', htmlspecialchars($this->cms->textOrSnippet((string)($target['colDef']['label'] ?? ''))), $this->cms->snippet($this->imageEdit->watermarkWarning()));
                 }
                 foreach ($this->record->watermarkWarnings() as $warning) {
                     $warnings[] = str_replace('{label}', htmlspecialchars($this->cms->textOrSnippet((string)$warning['label'])), $this->cms->snippet($warning['snippet']));
@@ -325,78 +310,16 @@ class RecordBackendImageEdit extends RecordBackend {
     // Loading and checks
 
     /**
-     * Record, field and file of the request with all checks: read right (write right
-     * with $write), file field of the area, editing possible. The edit lock is checked
-     * by the callers (open(): _acquireLock(), ajax(): lockHeld()).
+     * Record, field and file of the request (id, field_id, lang) with all checks -
+     * ImageEditService::load().
      *
-     * @return array|null  ['id', 'fieldId', 'lang', 'mode', 'colDef', 'row', 'magick',
-     *                      'source' (absolute path to calculate from), 'mime', 'extension',
-     *                      'edit' (stored settings), 'crop' (_cropTarget())]
-     *                     null on error (cms->error)
+     * @return array|null  see ImageEditService::load(); null on error (cms->error)
      */
     private function _load(bool $write): ?array
     {
-        $id = (int)($_REQUEST['id'] ?? 0);
-        $fieldId = (int)($_REQUEST['field_id'] ?? 0);
         $lang = trim((string)($_REQUEST['lang'] ?? ''));
-        $lang = ($lang === '' || !ctype_digit($lang)) ? null : (int)$lang;
-        if ($id < 1 || $fieldId < 1 || !$data = $this->record->load($id)) {
-            $this->cms->error($this->cms->snippet('record.error_image_edit_unsupported'));
-            return null;
-        }
-        $areaId = (int)$data['area_id'];
-        $access = $this->backend->access();
-        $ownerId = isset($data['owner_id']) ? (int)$data['owner_id'] : null;
-        if (!empty($data['tmp']) || !$access->areaRead($areaId) || ($write && !$access->areaWrite($areaId, $ownerId))) {
-            $this->cms->error($this->cms->snippet('error_access_denied'));
-            return null;
-        }
-        $colDef = null;
-        foreach ($this->record->virtualSchema($areaId, false) as $name => $def) {
-            if ((int)($def['field_id'] ?? 0) === $fieldId && ($def['type'] ?? '') === 'file') {
-                $colDef = $def + ['name' => (string)$name];
-                break;
-            }
-        }
-        $row = $colDef ? $this->record->fileRow($id, $fieldId, $lang) : null;
-        $mode = ($colDef && $row) ? $this->_mode($colDef, $row, $id, $lang) : null;
-        $magick = $this->record->magickProcessor();
-        if ($mode === null || $magick === null || empty($row['size'])) {
-            $this->cms->error($this->cms->snippet('record.error_image_edit_unsupported'));
-            return null;
-        }
-
-        $mediaDir = (string)$this->config->get('paths.media_dir');
-        $target = [
-            'id' => $id, 'fieldId' => $fieldId, 'lang' => $lang, 'mode' => $mode, 'data' => $data,
-            'colDef' => $colDef, 'row' => $row, 'magick' => $magick,
-            'edit' => Magick::normalizeEdit([]), 'crop' => null,
-        ];
-        if ($mode === 'edit') {
-            // calculate from the kept original, if the stored settings belong to it
-            $target['mime'] = (string)$row['mime_type'];
-            $target['extension'] = (string)$row['extension'];
-            $target['source'] = $mediaDir . '/' . $this->cms->mediaPath($fieldId, $id, $lang, $target['extension']);
-            $fileData = json_decode((string)($row['data'] ?? ''), true);
-            $original = $this->_originalFile($fieldId, $id, $lang, $target['extension']);
-            if (is_array($fileData['edit'] ?? null) && is_file($original)) {
-                $target['source'] = $original;
-                $target['edit'] = Magick::normalizeEdit($fileData['edit']);
-            }
-        }
-        else {
-            $target['crop'] = $this->_cropTarget($colDef, $id, $lang);
-            $parent = $target['crop']['parent'];
-            $target['mime'] = (string)$parent['mime_type'];
-            $target['extension'] = (string)$parent['extension'];
-            $target['source'] = $mediaDir . '/' . $this->cms->mediaPath(
-                (int)$target['crop']['parent_field_id'], $id, $lang, $target['extension']);
-        }
-        if (!is_file($target['source'])) {
-            $this->cms->error($this->cms->snippet('error_file_not_found'));
-            return null;
-        }
-        return $target;
+        return $this->imageEdit->load((int)($_REQUEST['id'] ?? 0), (int)($_REQUEST['field_id'] ?? 0),
+            ($lang === '' || !ctype_digit($lang)) ? null : (int)$lang, $write);
     }
 
     // ====================
@@ -412,8 +335,7 @@ class RecordBackendImageEdit extends RecordBackend {
      */
     private function _acquireLock(array $target): int
     {
-        $data = $target['data'];
-        if (empty($_REQUEST['unlock']) && ($lock = $this->service->lockInfo($data))) {
+        if (empty($_REQUEST['unlock']) && ($lock = $this->imageEdit->lockConflict($target))) {
             $text = strtr($this->cms->snippet('record.alert_record_locked'), [
                 '{admin_name}' => $this->backend->teaser('admin', $lock['admin_id']),
                 '{changed_at}' => $this->cms->_formatDate($this->cms->utcToUserTZ(substr($lock['changed_at'], 0, 19))),
@@ -426,23 +348,12 @@ class RecordBackendImageEdit extends RecordBackend {
             return 0;
         }
         // an input mask of one's own (working copy with working state) is not taken away
-        $outdatedAt = gmdate('Y-m-d H:i:s', time() - (int)$this->config->get('admin.edit_lock_sec'));
-        $this->db->query(
-            'SELECT 1 FROM `record` `r` WHERE `r`.`tmp` = 1 AND `r`.`deleted` = 0 AND `r`.`origin_id` = ?'
-            . ' AND `r`.`changed_by` = ? AND `r`.`changed_at` >= ?'
-            . ' AND EXISTS (SELECT 1 FROM `record_cache` `c` WHERE `c`.`record_id` = `r`.`record_id`) LIMIT 1',
-            'iis', [$target['id'], (int)$this->session->get('admin_id'), $outdatedAt]
-        );
-        if ($this->db->num_rows > 0) {
+        if ($this->imageEdit->ownMaskOpen($target)) {
             $this->cms->error($this->cms->snippet('record.error_image_edit_locked'));
             return -1;
         }
-        // older locks of one's own image editing become invalid
-        $lockId = (int)$this->record->lockOnly($data);
-        if ($lockId < 1) return -1;
-        // sign-out releases it (Record::cancelSession())
-        $this->session->registerWorkingCopy($lockId);
-        return $lockId;
+        $lockId = $this->imageEdit->lock($target);
+        return $lockId > 0 ? $lockId : -1;
     }
 
     /**
@@ -451,10 +362,7 @@ class RecordBackendImageEdit extends RecordBackend {
      */
     private function _releaseLock(int $lockId, int $recordId): void
     {
-        if ($lockId < 1 || $recordId < 1) return;
-        $this->db->query('SELECT 1 FROM `record` WHERE `record_id` = ? AND `tmp` = 1 AND `origin_id` = ?',
-            'ii', [$lockId, $recordId]);
-        if ($this->db->num_rows > 0) $this->record->cancel($lockId);
+        $this->imageEdit->releaseLock($lockId, $recordId);
     }
 
     // ====================
@@ -468,57 +376,13 @@ class RecordBackendImageEdit extends RecordBackend {
      */
     private function _renderPreview(array $target, array $edit): ?array
     {
-        $file = $this->_previewFile($target);
-        $dir = dirname($file);
-        if (!is_dir($dir)) @mkdir($dir, (int)($this->config->get('permissions.dir') ?? 0775), true);
-        /** @var Magick $magick */
-        $magick = $target['magick'];
-        $info = $magick->imageInfo($target['source'], $target['mime'], $target['extension']);
-        $preview = $info === null ? null : $magick->renderEdit(
-            $target['source'], $target['mime'], $target['extension'], $file,
-            pathinfo($file, PATHINFO_EXTENSION), $edit, self::PREVIEW_MAX, 85, $error
-        );
-        if ($preview === null) {
-            $this->cms->error($this->cms->snippet('record.error_image_edit_failed'));
-            if (!empty($error)) $this->system->log('error', 'Image editing: ' . $error);
-            return null;
-        }
-        [$width, $height] = $this->_resultSize($info, $edit);
+        $result = $this->imageEdit->render($target, $edit, $this->_previewFile($target), self::PREVIEW_MAX);
+        if ($result === null) return null;
         return [
             'url' => $this->config->get('paths.backend') . '/module.php?_path=Record/ajax_image_edit.php&function=image'
                 . '&id=' . $target['id'] . '&field_id=' . $target['fieldId']
                 . '&lang=' . ($target['lang'] === null ? '' : $target['lang']) . '&t=' . time() . mt_rand(100, 999),
-            'width' => $width,
-            'height' => $height,
-            'preview_width' => $preview['width'],
-            'preview_height' => $preview['height'],
-        ];
-    }
-
-    /**
-     * Size of the result in full resolution - like Magick::renderEdit() calculates it.
-     *
-     * @param array $info  Magick::imageInfo() of the source (aligned)
-     * @return array       [width, height]
-     */
-    private function _resultSize(array $info, array $edit): array
-    {
-        $w = (int)$info['width'];
-        $h = (int)$info['height'];
-        if ($edit['rotate'] === 90 || $edit['rotate'] === 270) [$w, $h] = [$h, $w];
-        if ($edit['crop'] !== null && ($box = Magick::cropBox($edit['crop'], $w, $h)) !== null) {
-            [$w, $h] = [$box[2], $box[3]];
-            if ($edit['width'] > 0 && $edit['height'] > 0) {
-                [$w, $h] = [$edit['width'], $edit['height']];
-            }
-            elseif ($edit['width'] > 0) {
-                [$w, $h] = [$edit['width'], max(1, (int)round($h * $edit['width'] / $w))];
-            }
-            elseif ($edit['height'] > 0) {
-                [$w, $h] = [max(1, (int)round($w * $edit['height'] / $h)), $edit['height']];
-            }
-        }
-        return [$w, $h];
+        ] + $result;
     }
 
     /**
@@ -559,144 +423,5 @@ class RecordBackendImageEdit extends RecordBackend {
         foreach (glob($dir . '/*.{jpg,png}', GLOB_BRACE) ?: [] as $file) {
             if (filemtime($file) < time() - self::PREVIEW_MAX_AGE) @unlink($file);
         }
-    }
-
-    // ====================
-    // Saving
-
-    /**
-     * Kept original of an edited upload file (outside the document root).
-     */
-    private function _originalFile(int $fieldId, int $recordId, ?int $lang, string $extension): string
-    {
-        return $this->record->imageOriginalPath($fieldId, $recordId, $lang, $extension);
-    }
-
-    /**
-     * Upload field: calculate the file anew from the original with $edit, store the
-     * settings, generate the thumbnails.
-     */
-    private function _saveEdit(array $target, array $edit): bool
-    {
-        $id = $target['id'];
-        $fieldId = $target['fieldId'];
-        $lang = $target['lang'];
-        $extension = $target['extension'];
-        $mediaFile = $this->config->get('paths.media_dir') . '/' . $this->cms->mediaPath($fieldId, $id, $lang, $extension);
-        $original = $this->_originalFile($fieldId, $id, $lang, $extension);
-        $fileData = json_decode((string)($target['row']['data'] ?? ''), true);
-        $fileData = is_array($fileData) ? $fileData : [];
-        $edited = is_array($fileData['edit'] ?? null) && $target['source'] === $original;
-        $unchanged = $edit === Magick::normalizeEdit([]);
-
-        if ($unchanged && !$edited) return true;   // nothing to do
-        /** @var Magick $magick */
-        $magick = $target['magick'];
-
-        if (!$edited) {
-            // first editing (or after a new upload): keep the current file as original
-            if (!is_dir(dirname($original))) @mkdir(dirname($original), (int)($this->config->get('permissions.dir') ?? 0775), true);
-            if (!@copy($mediaFile, $original)) {
-                $this->cms->error($this->cms->snippet('record.error_image_edit_failed'));
-                return false;
-            }
-        }
-
-        if ($unchanged) {
-            // all settings undone: the original comes back
-            $tmpFile = $mediaFile . '.' . $this->crypt->randomKey(8) . '.tmp';
-            if (!@copy($original, $tmpFile)) {
-                $this->cms->error($this->cms->snippet('record.error_image_edit_failed'));
-                return false;
-            }
-            unset($fileData['edit']);
-        }
-        else {
-            $info = $magick->imageInfo($original, $target['mime'], $extension);
-            $tmpFile = dirname($mediaFile) . '/.edit-' . $this->crypt->randomKey(8) . '.' . $extension;
-            $result = $info === null ? null : $magick->renderEdit($original, $target['mime'], $extension, $tmpFile,
-                $extension, $edit, 0, (int)($info['quality'] ?? 0), $error);
-            if ($result === null) {
-                $this->cms->error($this->cms->snippet('record.error_image_edit_failed'));
-                if (!empty($error)) $this->system->log('error', 'Image editing: ' . $error);
-                return false;
-            }
-            $fileData['edit'] = $edit;
-            // the section destroys an invisible watermark: mark the result again. If that
-            // fails, the edited image is kept unmarked (error log + warning)
-            $marked = $this->record->applyWatermark($fieldId, $tmpFile, $target['mime'], $extension,
-                (int)($info['quality'] ?? 0), $error);
-            if ($marked === null || ($marked !== [] && empty($marked['verified']))) {
-                $this->system->log('error', 'Watermark (image editing, field ' . $fieldId . '): '
-                    . ($marked === null ? $error : 'too weak to be read back (confidence ' . round((float)($marked['confidence'] ?? 0), 1) . ')'));
-                $this->watermarkWarning = $marked === null ? 'warning_watermark' : 'warning_watermark_weak';
-            }
-        }
-        @chmod($tmpFile, (int)($this->config->get('permissions.file') ?? 0664));
-        if (!@rename($tmpFile, $mediaFile)) {
-            @unlink($tmpFile);
-            $this->cms->error($this->cms->snippet('record.error_image_edit_failed'));
-            return false;
-        }
-        clearstatcache(true, $mediaFile);
-        if ($unchanged) @unlink($original);
-
-        $info = $magick->imageInfo($mediaFile, $target['mime'], $extension);
-        $this->db->query(
-            'UPDATE `data_fil` SET `size` = ?, `width` = ?, `height` = ?, `data` = ?, `version` = `version` + 1'
-            . ' WHERE `record_id` = ? AND `field_id` = ? AND `file_language_id` <=> ?',
-            'iiisiii', [
-                (int)filesize($mediaFile), (int)($info['width'] ?? 0), (int)($info['height'] ?? 0),
-                json_encode((object)$fileData, JSON_UNESCAPED_UNICODE), $id, $fieldId, $lang,
-            ]
-        );
-        return $this->_regenerate($target, $fieldId);
-    }
-
-    /**
-     * Thumbnail field: store the section (null = automatic again) in all rows of the
-     * thumbnail and generate it anew.
-     */
-    private function _saveCrop(array $target, ?array $crop): bool
-    {
-        $fileData = json_decode((string)($target['row']['data'] ?? ''), true);
-        $fileData = is_array($fileData) ? $fileData : [];
-        if ($crop === null) unset($fileData['crop']);
-        else $fileData['crop'] = $crop;
-        $this->db->query(
-            'UPDATE `data_fil` SET `data` = ? WHERE `record_id` = ? AND `field_id` = ? AND `file_language_id` <=> ?',
-            'siii', [json_encode((object)$fileData, JSON_UNESCAPED_UNICODE), $target['id'], $target['fieldId'], $target['lang']]
-        );
-        // the thumbnail chain starts at the upload field
-        $rootId = (int)$target['crop']['parent_field_id'];
-        $schemaVirtual = $this->record->virtualSchema((int)$this->record->load($target['id'])['area_id'], false);
-        for ($i = 0; $i < 20; $i++) {
-            $parent = null;
-            foreach ($schemaVirtual as $def) {
-                if ((int)($def['field_id'] ?? 0) === $rootId) $parent = $def;
-            }
-            if ($parent === null || ($parent['display_type'] ?? '') !== 'thumbnail') break;
-            $rootId = (int)($parent['parent_field_id'] ?? 0);
-        }
-        return $this->_regenerate($target, $rootId);
-    }
-
-    /**
-     * Generate the thumbnails of a source field anew (with the stored sections) and
-     * discard the content cache.
-     */
-    private function _regenerate(array $target, int $sourceFieldId): bool
-    {
-        $data = $this->record->load($target['id']);
-        $schemaVirtual = $this->record->virtualSchema((int)$data['area_id'], false);
-        try {
-            $this->record->regenerateThumbnails($target['id'], $schemaVirtual, $sourceFieldId, $target['lang']);
-        }
-        catch (\Throwable $e) {
-            $this->cms->error($this->cms->snippet('record.error_image_edit_failed') . ' ' . strip_tags($e->getMessage()));
-            return false;
-        }
-        $this->db->query('DELETE FROM `record_cache` WHERE `record_id` = ?', 'i', [$target['id']]);
-        return true;
     }
 }
