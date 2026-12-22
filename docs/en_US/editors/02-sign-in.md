@@ -89,8 +89,8 @@ example Google Authenticator, Microsoft Authenticator, 2FAS (iOS & Android) or A
 1. Open your [personal settings](./03-work-surface.md#personal-settings) (gear
    icon ![settings](../_/settings.svg)) and click “Authenticator app” next to
    ***“Two-factor sign-in”***.
-2. Click ***“Set up authenticator app”*** and scan the QR code with the app. If that does
-   not work, type in the key shown below it.
+2. Click ***“Set up authenticator app”***, confirm with your ***password*** and scan the
+   QR code with the app. If that does not work, type in the key shown below it.
 3. Enter the six-digit code that the app now displays and click ***“Activate”***. Only
    then is the app switched on.
 4. Ten ***recovery codes*** appear. Store them safely – in a password manager or printed

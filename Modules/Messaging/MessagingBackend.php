@@ -183,7 +183,9 @@ class MessagingBackend {
 
             // Context menu (incl. target container for the Ajax actions read/unread);
             // Delete names the view - it removes the message only from THIS list
+            // (edit only in the outbox: only the sender may change a message)
             echo $this->backend->template('messaging.message_context_menu', [
+                '{edit_item}' => $isInbox ? '' : $this->backend->template('messaging.message_context_menu_edit', ['{box}' => 'outbox']),
                 '{read_items}' => $isInbox ? $this->backend->template('messaging.message_context_menu_read') : '',
                 '{box}' => $isInbox ? 'inbox' : 'outbox',
             ]);
@@ -249,7 +251,9 @@ class MessagingBackend {
         // Buttons
         $boxParam = '&box=' . $box;
         $this->backend->buttonBarReset();
-        $this->backend->buttonAdd('button_edit_primary', "cApp.layers.replace('Messaging/message_edit.php?id={$this->id}{$boxParam}');");
+        if ($this->message->canEdit($data, $this->adminId)) {
+            $this->backend->buttonAdd('button_edit_primary', "cApp.layers.replace('Messaging/message_edit.php?id={$this->id}{$boxParam}');");
+        }
         if ($isRecipient) {
             // Mark: pulldown - the page appears again afterwards (message_action
             // with back=info), only the symbol before the subject changes
@@ -401,14 +405,16 @@ class MessagingBackend {
     }
 
     /**
-     * Load message and check access (recipient or sender).
+     * Load message and check access (recipient or sender; $edit: only the sender).
      * Error message in Cms::errors, return null on failure.
      */
-    private function _loadAccessible(int $id): ?array
+    private function _loadAccessible(int $id, bool $edit = false): ?array
     {
         if (!$data = $this->message->load($id)) return null;
-        if (!$this->message->canAccess($data, $this->adminId)) {
-            $this->cms->error($this->cms->snippet('messaging.error_access_denied'));
+        $allowed = $edit ? $this->message->canEdit($data, $this->adminId) : $this->message->canAccess($data, $this->adminId);
+        if (!$allowed) {
+            $canAccess = $edit && $this->message->canAccess($data, $this->adminId);
+            $this->cms->error($this->cms->snippet($canAccess ? 'messaging.error_edit_sender_only' : 'messaging.error_access_denied'));
             return null;
         }
         return $data;
@@ -519,14 +525,14 @@ class MessagingBackend {
     }
 
     /**
-     * function=edit|forward|delete: load message (only recipient or sender).
+     * function=edit|forward|delete: load message (recipient or sender; edit: only the sender).
      *
      * Forward: ID and recipient fall away, the subject gets the prefix
      * "FWD: " (only once) - a new message is saved.
      */
     private function _editLoad(): void
     {
-        $this->data = $this->_loadAccessible($this->id);
+        $this->data = $this->_loadAccessible($this->id, $this->function === 'edit');
         if (!$this->data) {
             $this->function = 'skip';
             return;
@@ -572,8 +578,8 @@ class MessagingBackend {
      */
     private function _editSave(): void
     {
-        // Existing message: only recipient or sender
-        if ($this->id > 0 && !$this->_loadAccessible($this->id)) {
+        // Existing message: only the sender (Message::canEdit())
+        if ($this->id > 0 && !$this->_loadAccessible($this->id, true)) {
             $this->function = 'errors';
             return;
         }

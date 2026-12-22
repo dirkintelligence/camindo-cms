@@ -355,6 +355,10 @@ class Cms {
     // readable areas of the user group, for `record` and `template`; '' = no
     // restriction. Like $sqlAccess literal and not table-qualified.
     public string $sqlAreaAccess = '';
+    // language level (backend, restrictLanguageMap()): "`language_id` IN (...)" of the
+    // readable languages - only for the fields of LINKED records (relationTargetSql());
+    // the own fields follow $languageMap, which holds only readable languages
+    private string $sqlLanguageAccess = '';
     public const AREA_ACCESS_TABLES = ['record', 'template'];
 
     // CONTENT LANGUAGE
@@ -966,6 +970,7 @@ class Cms {
      */
     public function restrictLanguageMap(array $readableLanguageIds): void
     {
+        $this->sqlLanguageAccess = '`language_id` IN (' . (implode(',', array_map('intval', $readableLanguageIds)) ?: '-1') . ')';
         foreach ((array)($this->instanceCache->all()['instance_ids'] ?? []) as $instanceId) {
             $instanceId = (int)$instanceId;
             $ids = $this->instanceCache->languageIds($instanceId);
@@ -3626,6 +3631,24 @@ class Cms {
     }
 
     /**
+     * Condition on the `record` row of a LINKED record whose fields a filter or a sorting
+     * looks at: live (no working copy, not in the trash) and within the access of the
+     * request ($sqlAccess, $sqlAreaAccess) - the same as for the queried records
+     * themselves. Without it, "filter[contact.email]=a*" would tell the values of areas
+     * the user group may not read, letter by letter.
+     *
+     * @param string $alias  alias of the `record` row
+     * @return string        " AND …"
+     */
+    private function relationTargetSql(string $alias): string
+    {
+        $sql = " AND `$alias`.`tmp` = 0 AND `$alias`.`deleted` = 0";
+        if ($this->sqlAccess !== '') $sql .= " AND `$alias`." . $this->sqlAccess;
+        if ($this->sqlAreaAccess !== '') $sql .= " AND `$alias`." . $this->sqlAreaAccess;
+        return $sql;
+    }
+
+    /**
      * EXISTS condition for a RELATION/POINTER field (data_rel).
      *
      * Direct target IDs (sub = '' | 'record_id'):
@@ -3638,6 +3661,8 @@ class Cms {
      *   - virtual scalar field (e.g. category.title)                 -> nested EXISTS on data_*
      *   relation/pointer as subfield -> error_relation_relation
      *   file as subfield             -> error_field_unknown_type
+     *
+     * A subfield only counts for target records the request may read (relationTargetSql()).
      *
      * filtermode (AND/OR) combines the predicates; AND allows DIFFERENT
      * target records per sub-condition (set reduction without DISTINCT, since EXISTS).
@@ -3727,7 +3752,7 @@ class Cms {
                 if ($group[0] === '') continue;
                 $predicates[] = [
                     "EXISTS (SELECT 1 FROM `data_rel` r"
-                        . " JOIN `record` `rec` ON `rec`.`record_id` = r.`dest_id`"
+                        . " JOIN `record` `rec` ON `rec`.`record_id` = r.`dest_id`" . $this->relationTargetSql('rec')
                         . " WHERE $relWhere AND " . $group[0] . ")",
                     'i' . $group[1],
                     array_merge([$fid], $group[2]),
@@ -3761,11 +3786,13 @@ class Cms {
             );
             if ($group[0] === '') continue;
             $predicates[] = [
-                "EXISTS (SELECT 1 FROM `data_rel` r WHERE $relWhere"
-                    . " AND EXISTS (SELECT 1 FROM `$dataTable`"
+                "EXISTS (SELECT 1 FROM `data_rel` r"
+                    . " JOIN `record` `rec` ON `rec`.`record_id` = r.`dest_id`" . $this->relationTargetSql('rec')
+                    . " WHERE $relWhere AND EXISTS (SELECT 1 FROM `$dataTable`"
                         . " WHERE `record_id` = r.`dest_id`"
                         . " AND `fieldname_id` = ?"
                         . $this->liveFieldSql('', (int)$subField['fieldname_id'])
+                        . ($this->sqlLanguageAccess !== '' ? ' AND ' . $this->sqlLanguageAccess : '')
                         . " AND " . $group[0] . "))",
                 'ii' . $group[1],
                 array_merge([$fid, $subField['fieldname_id']], $group[2]),
@@ -4818,7 +4845,8 @@ class Cms {
      * phase 'filter' -> also in the COUNT query):
      *   LEFT JOIN data_rel _rs_n   (src_id = record_id AND fieldname_id = ?)
      *   LEFT JOIN record   _rsr_n  for meta field:      record_id = _rs_n.dest_id
-     *   LEFT JOIN data_*   _rsd_n  for virtual field:   record_id = _rs_n.dest_id
+     *                              only if readable (relationTargetSql()), otherwise NULL
+     *   LEFT JOIN data_*   _rsd_n  for virtual field:   record_id = _rsr_n.record_id
      *                                                   AND fieldname_id = ?
      *
      * LEFT (not INNER): records without a link must not drop out
@@ -4874,7 +4902,7 @@ class Cms {
                 $ctx['joins'][$dftAlias] = [
                     // NO fieldname_id needed in the ON condition
                     'sql'    => "LEFT JOIN `data_dft` AS `$dftAlias`"
-                              . " ON `$dftAlias`.`record_id` = `$relAlias`.`dest_id`"
+                              . " ON `$dftAlias`.`record_id` = `$recAlias`.`record_id`"
                               . " AND `$dftAlias`.`language_id` = " . $this->languageExpr($recAlias),
                     'types'  => '',
                     'values' => [],
@@ -4932,7 +4960,7 @@ class Cms {
             $dAlias = '_rsd_' . $ctx['seq']++;
             $ctx['joins'][$dAlias] = [
                 'sql'    => "LEFT JOIN `$dataTable` AS `$dAlias`"
-                          . " ON `$dAlias`.`record_id` = `$relAlias`.`dest_id`"
+                          . " ON `$dAlias`.`record_id` = `$recAlias`.`record_id`"
                           . " AND `$dAlias`.`fieldname_id` = ?"
                           . $this->liveFieldSql($dAlias, $subFid)
                           . " AND `$dAlias`.`language_id` = " . $this->languageExpr($recAlias),
@@ -4949,7 +4977,8 @@ class Cms {
      * Registers (or finds) the LEFT JOIN on the `record` row of the
      * LINKED record of an n:1 relation field. Needed for its
      * meta fields and for the language condition of its data_* rows
-     * (languageExpr() follows `instance_id`).
+     * (languageExpr() follows `instance_id`). A target the request may not read yields
+     * no row (relationTargetSql()): its fields are NULL, like without a link.
      *
      * @param int    $relFid    fieldname_id of the relation field
      * @param string $relAlias  alias of the data_rel JOIN (registerRelationBaseJoin())
@@ -4966,7 +4995,7 @@ class Cms {
         $recAlias = '_rsr_' . $ctx['seq']++;
         $ctx['joins'][$recAlias] = [
             'sql'    => "LEFT JOIN `record` AS `$recAlias`"
-                      . " ON `$recAlias`.`record_id` = `$relAlias`.`dest_id`",
+                      . " ON `$recAlias`.`record_id` = `$relAlias`.`dest_id`" . $this->relationTargetSql($recAlias),
             'types'  => '',
             'values' => [],
             'phase'  => $phase,

@@ -78,7 +78,7 @@ class Backend {
      * link/unlink of the search lookup preview stay reachable via GET.
      */
     public const WRITE_FUNCTIONS = [
-        'save', 'copy_save', 'delete_confirm', 'run', 'prepare', 'convert', 'tab',
+        'save', 'copy_save', 'delete_confirm', 'move', 'run', 'prepare', 'convert', 'tab',
         'swap', 'insert', 'empty', 'restore', 'reset', 'remove', 'remove_all', 'end_others',
         'enable', 'disable', 'recovery', 'messages_delete', 'passkey_add', 'passkey_remove',
         'email_on', 'email_off', 'email_switch', 'password_change',

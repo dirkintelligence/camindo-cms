@@ -86,8 +86,8 @@ Google Authenticator, Microsoft Authenticator, 2FAS (iOS & Android), Aegis (Andr
 1. Öffnen Sie die [persönlichen Einstellungen](./03-arbeitsoberflaeche.md#persönliche-einstellungen)
    (Zahnrad ![settings](../_/settings.svg)) und klicken Sie bei
    ***„Zwei-Faktor-Anmeldung“*** auf „Authenticator-App“.
-2. Klicken Sie auf ***„Authenticator-App einrichten“*** und scannen Sie den QR-Code mit
-   der App. Klappt das nicht, tippen Sie den darunter stehenden Schlüssel ab.
+2. Klicken Sie auf ***„Authenticator-App einrichten“***, bestätigen Sie mit Ihrem
+   ***Passwort*** und scannen Sie den QR-Code mit der App. Klappt das nicht, tippen Sie den darunter stehenden Schlüssel ab.
 3. Tragen Sie den sechsstelligen Code ein, den die App jetzt anzeigt, und klicken Sie
    auf ***„Aktivieren“***. Erst damit ist die App eingeschaltet.
 4. Es erscheinen zehn ***Wiederherstellungscodes***. Legen Sie sie sicher ab – im

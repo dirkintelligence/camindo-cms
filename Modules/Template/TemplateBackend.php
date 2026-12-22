@@ -1222,7 +1222,8 @@ class TemplateBackend {
         $function = (string)($_REQUEST['function'] ?? '');
         $targetAreaId = (int)($_REQUEST['data']['target_area_id'] ?? $_REQUEST['target_area_id'] ?? 0);
 
-        if ($function === 'move' && $targetAreaId > 0) {
+        // only via POST - also listed in Backend::WRITE_FUNCTIONS
+        if ($function === 'move' && $targetAreaId > 0 && $this->backend->requirePost()) {
             if ($this->template->moveToArea($this->id, $targetAreaId)) {
                 $this->backend->balloon('success', $this->cms->snippet('template.message_template_moved'));
                 $this->backend->script(

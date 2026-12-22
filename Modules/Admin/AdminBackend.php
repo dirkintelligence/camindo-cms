@@ -1516,8 +1516,9 @@ class AdminBackend {
      *
      * Own account (without id) - state machine via 'function':
      *     ''               status: active since, remaining recovery codes, buttons
-     *     setup            QR code + secret + code field (setup token as hidden field,
-     *                      nothing is saved yet)
+     *     setup            ask for the current password
+     *     setup_start      POST: check it, then QR code + secret + code field (setup token
+     *                      as hidden field, nothing is saved yet)
      *     enable           POST: first code from the app -> TOTP on, show codes
      *     recovery_form /
      *     recovery         POST: neuer Satz Wiederherstellungscodes
@@ -1532,7 +1533,10 @@ class AdminBackend {
      *                      with a code that comes by email in the process
      *     email_off_form /
      *     email_off        POST: switch off the own choice again (likewise confirmed)
-     * The writing steps require a valid code from the app (or a
+     * Setting up requires the current password, as with a passkey: whoever takes over an
+     * open session could otherwise enter their own app and lock the owner out. Only
+     * setup_start hands out a setup token - an expired one leads back to the password.
+     * The other writing steps require a valid code from the app (or a
      * recovery code); every wrong one counts in the LoginGuard like a wrong
      * password - a hijacked session must be able neither to switch off the factor nor to
      * guess it.
@@ -1592,7 +1596,7 @@ class AdminBackend {
 
         // Writing steps only via POST (developer docs, chapter 14 (Security: web)); likewise the steps
         // that send a code by email
-        $writing = in_array($function, ['enable', 'recovery', 'disable', 'reset', 'email_switch',
+        $writing = in_array($function, ['setup_start', 'enable', 'recovery', 'disable', 'reset', 'email_switch',
             'email_on_form', 'email_on', 'email_off_form', 'email_off'], true);
         if ($writing && !$this->backend->requirePost()) {
             echo $this->backend->access()->deniedHtml();
@@ -1624,7 +1628,19 @@ class AdminBackend {
         switch ($function) {
             case 'setup':
                 if ($active) break;
-                $this->_totpSetupForm($this->totpFactor->newSetup($data));
+                $this->_totpPasswordForm();
+                echo $this->backend->template('container_footer');
+                return;
+
+            case 'setup_start':
+                if ($active) break;
+                if ($this->_passwordCurrentOk($id, (string)($_POST['password_current'] ?? ''))) {
+                    $this->_totpSetupForm($this->totpFactor->newSetup($data));
+                }
+                else {
+                    $this->_editErrors();
+                    $this->_totpPasswordForm();
+                }
                 echo $this->backend->template('container_footer');
                 return;
 
@@ -1633,9 +1649,10 @@ class AdminBackend {
                 $token = (string)($_POST['token'] ?? '');
                 $setup = $this->totpFactor->setupFromToken($data, $token);
                 if ($setup === null) {
-                    // Token abgelaufen (TotpFactor::SETUP_SECONDS) - neuer QR-Code
-                    echo $this->backend->template('alert_danger', ['{text}' => $this->cms->snippet('admin.error_totp_setup_expired')]);
-                    $this->_totpSetupForm($this->totpFactor->newSetup($data));
+                    // Token expired (TotpFactor::SETUP_SECONDS) or invalid: from the start, no
+                    // new QR code without the password
+                    echo $this->backend->template('alert_danger', ['{text}' => $this->cms->snippet('admin.error_totp_setup_restart')]);
+                    $this->_totpPasswordForm();
                     echo $this->backend->template('container_footer');
                     return;
                 }
@@ -2067,6 +2084,13 @@ class AdminBackend {
         return null;
     }
 
+    /** Current password before the app is set up */
+    private function _totpPasswordForm(): void
+    {
+        echo $this->backend->template('admin.totp_password_form');
+        $this->backend->script("document.getElementById('totp-password')?.focus();");
+    }
+
     /**
      * QR code, secret to type in, and the field for the first code.
      *
@@ -2083,16 +2107,20 @@ class AdminBackend {
     }
 
     /**
-     * Ask for code before 'disable' or 'recovery'.
+     * Ask for code before 'disable', 'email_switch' or 'recovery'.
      */
     private function _totpCodeForm(string $function): void
     {
-        $disable = $function === 'disable';
+        [$text, $style, $button] = match ($function) {
+            'disable'      => ['admin.text_totp_disable', 'warning', 'admin.button_totp_disable'],
+            'email_switch' => ['admin.text_email_switch', 'warning', 'admin.button_email_switch'],
+            default        => ['admin.text_recovery_regenerate', 'primary', 'admin.button_recovery_regenerate'],
+        };
         echo $this->backend->template('admin.totp_code_form', [
-            '{text}' => $this->cms->snippet($disable ? 'admin.text_totp_disable' : 'admin.text_recovery_regenerate'),
+            '{text}' => $this->cms->snippet($text),
             '{function}' => $function,
-            '{style}' => $disable ? 'warning' : 'primary',
-            '{button}' => $this->cms->snippet($disable ? 'admin.button_totp_disable' : 'admin.button_recovery_regenerate'),
+            '{style}' => $style,
+            '{button}' => $this->cms->snippet($button),
         ]);
         $this->backend->script("document.getElementById('totp-code')?.focus();");
     }

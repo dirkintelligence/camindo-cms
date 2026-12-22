@@ -171,7 +171,7 @@ class RecordBackendInfo extends RecordBackend {
         }
         $ownerId = isset($this->data['owner_id']) ? (int)$this->data['owner_id'] : null;
         // pencil behind "Original filename" only with write right (fileRename())
-        if ($access->areaWrite($this->areaId, $ownerId)) {
+        if ($access->recordWrite($this->areaId, $ownerId, (int)($this->data['status_id'] ?? 0))) {
             $this->backend->fileRenameIds[$this->id] = true;
         }
 
@@ -701,7 +701,7 @@ class RecordBackendInfo extends RecordBackend {
                 // write right on the linked record: edit button and pencil
                 // behind "Original filename" (fileRename())
                 $canWrite = $access->areaWrite($areaId, isset($data['owner_id']) ? (int)$data['owner_id'] : null);
-                if ($canWrite) $this->backend->fileRenameIds[$destId] = true;
+                if ($canWrite && $access->statusWrite((int)($data['status_id'] ?? 0))) $this->backend->fileRenameIds[$destId] = true;
 
                 $this->backend->infoPush();
                 $this->_infoRows($schemaVirtual, $languages, $tab, 1);
@@ -1016,15 +1016,14 @@ class RecordBackendInfo extends RecordBackend {
         $fileLanguageId = ($lang === '' || !ctype_digit($lang)) ? null : (int)$lang;
         if ($id < 1 || $fieldId < 1) die('error');
 
-        // access check via record->load(), then write right on the area
-        if (!$data = $this->record->load($id)) {
+        // the same rights as for the input mask: area and status, plus the language of the file
+        if (!$data = $this->service->loadForAction($id, 'edit')) {
             $this->errors();
             return;
         }
         $areaId = (int)$data['area_id'];
-        $ownerId = isset($data['owner_id']) ? (int)$data['owner_id'] : null;
         $access = $this->backend->access();
-        if (!$access->areaWrite($areaId, $ownerId)) {
+        if ($fileLanguageId !== null && !$access->languageWrite($fileLanguageId)) {
             echo $access->deniedHtml();
             return;
         }
@@ -1040,7 +1039,8 @@ class RecordBackendInfo extends RecordBackend {
         }
         if ($colDef === null) die('error');
 
-        $filename = $this->record->renameFile($id, $fieldId, $fileLanguageId, (string)($_REQUEST['name'] ?? ''));
+        $filename = $this->record->logged($id,
+            fn() => $this->record->renameFile($id, $fieldId, $fileLanguageId, (string)($_REQUEST['name'] ?? '')));
         if ($filename === null) {
             $this->errors();
         }

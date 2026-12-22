@@ -14,10 +14,12 @@
  *  3. Check-out, replace the file, save: the row is updated in place via
  *     INSERT … ON DUPLICATE KEY UPDATE (version 2) - earlier with the row alias
  *     VALUES … AS new, which only MySQL 8.0.19+ understands.
- *  4. Check-out and cancel() leave no working copy behind.
+ *  4. A new file name past the mask is in the audit log with before/after.
+ *  5. Check-out and cancel() leave no working copy behind.
  *
  * Runs in the CI against MySQL and MariaDB. Exit code 1 on deviations.
  */
+use Camindo\Core\AuditLog;
 use Camindo\Core\Cms;
 use Camindo\Core\Config;
 use Camindo\Core\Database;
@@ -121,7 +123,15 @@ try {
     $check('replace: data_fil version', (int)($row['version'] ?? 0), 2);
     $check('replace: data_fil filename', (string)($row['filename'] ?? ''), 'b.png');
 
-    // 4. check out and cancel
+    // 4. new file name past the mask (Record::logged()): in the audit log with before/after
+    if ($app->get(AuditLog::class)->enabled()) {
+        $record->logged($id, fn() => $record->renameFile($id, $fieldIds['doc'], null, 'c'));
+        $change = $app->get(AuditLog::class)->forObject('record', $id, 1)[0]['changes'][0] ?? [];
+        $check('rename: logged field', (string)($change['k'] ?? ''), 'doc');
+        $check('rename: logged before/after', [explode(' ', (string)($change['b'] ?? ''))[0], explode(' ', (string)($change['a'] ?? ''))[0]], ['b.png', 'c.png']);
+    }
+
+    // 5. check out and cancel
     $data = $record->load($id);
     if (!$data || !$record->checkOut($data)) $fail("checkOut $id");
     $record->cancel((int)$data['record_id']);

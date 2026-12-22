@@ -195,7 +195,7 @@ at their email address. On request, camindo CMS can also send you a daily
 
 - “Inbox” and “Outbox” are on separate tabs.
 - You can mark messages as read or unread and as important, reply to them and forward
-  them.
+  them. Only the sender can ***edit*** a message, in the “Outbox”.
 - ***Message about a record:*** in the detail view of a record, the menu
   ![more_vert](../_/more_vert.svg) contains the entry “Message”. The message then contains
   a link to the record – practical for queries or corrections for colleagues.

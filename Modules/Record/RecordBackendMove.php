@@ -106,7 +106,8 @@ class RecordBackendMove extends RecordBackendEdit {
 
         // Move
         // --------------------
-        if ($function === 'move' && $targetAreaId > 0) {
+        // (only via POST - also listed in Backend::WRITE_FUNCTIONS)
+        if ($function === 'move' && $targetAreaId > 0 && $this->backend->requirePost()) {
             $tmpId = $this->record->movePrepare($this->id, $targetAreaId, $mapping);
             if ($tmpId && $this->record->moveSave($tmpId)) {
                 $this->backend->balloon('success', $this->cms->snippet('record.message_record_moved'));

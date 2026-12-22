@@ -61,7 +61,9 @@
  * ACCESS
  * --------------------
  * Whoever is recipient or sender and has not deleted the message in
- * their view may see, change and delete it (canAccess()).
+ * their view may see, forward and delete it (canAccess()). Only the sender may change
+ * it (canEdit()) - otherwise a recipient could rewrite a message and pass it on under
+ * the name of its sender. Messages of the CMS itself (sendSystem()) nobody changes.
  *
  * @see Camindo\Core\Modules\Messaging\MessagingBackend  backend UI
  * @see Camindo\Core\Dataset
@@ -198,6 +200,14 @@ class Message extends Dataset {
         $isRecipient = (int)($data['to_admin_id'] ?? 0) === $adminId && empty($data['recipient_deleted']);
         $isSender    = (int)($data['created_by'] ?? 0) === $adminId && empty($data['sender_deleted']);
         return $isRecipient || $isSender;
+    }
+
+    /**
+     * May this admin change the message? Only its sender, as long as it is in their outbox.
+     */
+    public function canEdit(array $data, int $adminId): bool
+    {
+        return $adminId > 0 && (int)($data['created_by'] ?? 0) === $adminId && empty($data['sender_deleted']);
     }
 
     /**

@@ -325,6 +325,11 @@ class RecordApi
         }
         if ($name === 'needs_review') return !empty($row['needs_review']) ? '1' : '0';
         if ($this->maskedField($schemaVirtual[$name] ?? [])) return $this->maskedText($schemaVirtual[$name], $row[$name] ?? '');
+        if ($this->context->masksProtected()) {
+            // labels of other records: each masked by the area it lies in (recordLabel())
+            $ids = $this->listedRecords($name, $row, $schemaVirtual);
+            if ($ids !== null) return implode(', ', array_map(fn($id) => $this->recordLabel($id), $ids));
+        }
         if ((string)($schemaVirtual[$name]['type'] ?? '') === 'file') {
             // the list shows a preview image - the file name as text
             $file = $this->values->file($row[$name] ?? null);
@@ -333,6 +338,27 @@ class RecordApi
         }
         $text = $this->context->plain($this->presenter->listValue($name, $row, $schemaVirtual));
         return $text === $this->context->plain($this->backend->emptyPlaceholder) ? '' : $text;
+    }
+
+    /**
+     * The records a list column names by their label (link field, parent, previous record) -
+     * null for every other column.
+     */
+    private function listedRecords(string $name, array $row, array $schemaVirtual): ?array
+    {
+        $recordId = (int)$row['record_id'];
+        if ($name === 'parent_id') return array_filter([(int)($row['parent_id'] ?? 0)]);
+        if ($name === 'position') {
+            $this->db->pushResult();
+            try {
+                return array_filter([(int)$this->presenter->previousId($row, isset($schemaVirtual['parent_id']))]);
+            }
+            finally {
+                $this->db->popResult();
+            }
+        }
+        if (!in_array((string)($schemaVirtual[$name]['type'] ?? ''), $this->cms->relationTypes, true)) return null;
+        return $this->backend->relatedPage($recordId, $schemaVirtual[$name], 0, 10)[0];
     }
 
     /**
@@ -1038,7 +1064,7 @@ class RecordApi
         if ($target === null) {
             $denied = false;
             foreach ($this->cms->errors as $error) {
-                if ((string)($error['text'] ?? '') === $this->cms->snippet('error_access_denied')) $denied = true;
+                if (in_array((string)($error['text'] ?? ''), [$this->cms->snippet('error_access_denied'), $this->cms->snippet('error_status_denied')], true)) $denied = true;
             }
             throw $this->context->exceptionFromCms($denied ? ApiException::ACCESS_DENIED : ApiException::VALIDATION);
         }
@@ -1903,7 +1929,7 @@ class RecordApi
      */
     private function history(int $recordId, int $truncate, int $areaId): array
     {
-        $maskFields = $this->context->maskedFields($areaId);
+        $mask = $this->context->auditMask('record', $areaId);
         $rows = $this->auditLog->historyPage('record', $recordId, self::HISTORY_MAX + 1, 0, false);
         $superuser = $this->access->isSuperuser();
         $entries = [];
@@ -1914,9 +1940,9 @@ class RecordApi
                 'action'   => (string)$row['action'],
                 'actor'    => $this->auditDiff->actorLabel($row),
                 'origin'   => (string)$row['origin'],
-                'changes'  => $this->auditDiff->plainChanges((array)($row['changes'] ?? []), $truncate, $this->context->masksProtected(), $maskFields),
+                'changes'  => $this->auditDiff->plainChanges((array)($row['changes'] ?? []), $truncate, $this->context->masksProtected(), $mask),
             ];
-            if ($superuser) $entry['ip'] = (string)$row['ip'];
+            if ($superuser && !$this->context->masksProtected()) $entry['ip'] = (string)$row['ip'];
             $entries[] = $entry;
         }
         $more = count($rows) > self::HISTORY_MAX;

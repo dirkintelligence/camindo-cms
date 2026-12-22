@@ -1431,6 +1431,24 @@ class Record extends Dataset {
     }
 
     /**
+     * Carry out a change made directly on the productive record - past save(), e.g. image
+     * editing or a new file name - and log it with before/after. The entry is also
+     * written if $change reports an error but has already changed something.
+     *
+     * @param callable $change  the change; its return value is passed on
+     */
+    public function logged(int $id, callable $change): mixed
+    {
+        $before = $this->auditActive() ? $this->auditSnapshot($id) : null;
+        try {
+            return $change();
+        }
+        finally {
+            if ($before !== null) $this->auditWrite('update', $id, $before);
+        }
+    }
+
+    /**
      * Label for the audit log: content of the default field of the area
      * (area.default_field_id) in the primary language.
      */

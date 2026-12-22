@@ -153,18 +153,17 @@ class AuditApi
         $entries = [];
         $rows = $this->auditLog->historyPage($objectType, $objectId, $limit, $skip, $oldestFirst);
         // protected fields of the record (ApiContext::maskProtected()) only as placeholder
-        $maskFields = $objectType === 'record'
-            ? $this->context->maskedFields((int)($state['area_id'] ?? $latest['area_id'] ?? 0)) : [];
+        $mask = $this->context->auditMask($objectType, (int)($state['area_id'] ?? $latest['area_id'] ?? 0));
         foreach ($rows as $row) {
             $entry = [
                 'audit_id' => (int)$row['audit_id'],
                 'time'     => $this->context->isoTime(substr((string)$row['created_at'], 0, 19)),
                 'action'   => (string)$row['action'],
-                'actor'    => $this->auditDiff->actorLabel($row),
+                'actor'    => $this->actor($row),
                 'origin'   => (string)$row['origin'],
-                'changes'  => $this->auditDiff->plainChanges((array)$row['changes'], max(0, $truncate), $this->context->masksProtected(), $maskFields),
+                'changes'  => $this->auditDiff->plainChanges((array)$row['changes'], max(0, $truncate), $this->context->masksProtected(), $mask),
             ];
-            if ($superuser) $entry['ip'] = (string)$row['ip'];
+            if ($superuser && !$this->context->masksProtected()) $entry['ip'] = (string)$row['ip'];
             if (!empty($row['content_missing'])) $entry['content_missing'] = true;
             $entries[] = $entry;
         }
@@ -203,8 +202,21 @@ class AuditApi
     private function label(array $row): string
     {
         $label = (string)($row['label'] ?? '');
+        // failed login with an unknown name: whatever was typed, possibly a password
+        if ($label !== '' && $this->context->masksProtected() && (string)$row['action'] === 'login_failed' && (int)$row['admin_id'] < 1) {
+            return ApiContext::PERSONAL_PLACEHOLDER;
+        }
         if ($label === '' || (string)($row['object_type'] ?? '') !== 'record') return $label;
         return $this->context->maskedLabel((int)($row['area_id'] ?? 0)) ?? $label;
+    }
+
+    /** Who acted - the entered name of a failed login only as placeholder (see label()) */
+    private function actor(array $row): string
+    {
+        if ($this->context->masksProtected() && (string)$row['action'] === 'login_failed' && (int)$row['admin_id'] < 1) {
+            return ApiContext::PERSONAL_PLACEHOLDER;
+        }
+        return $this->auditDiff->actorLabel($row);
     }
 
     /** Header of an entry (without values) */
@@ -218,10 +230,10 @@ class AuditApi
             'object_id'   => (int)$row['object_id'],
             'area_id'     => $row['area_id'] !== null ? (int)$row['area_id'] : null,
             'label'       => $this->label($row),
-            'actor'       => $this->auditDiff->actorLabel($row),
+            'actor'       => $this->actor($row),
             'origin'      => (string)$row['origin'],
         ];
-        if ($this->superuser()) $item['ip'] = (string)$row['ip'];
+        if ($this->superuser() && !$this->context->masksProtected()) $item['ip'] = (string)$row['ip'];
         return $item;
     }
 

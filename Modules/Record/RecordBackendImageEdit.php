@@ -113,6 +113,7 @@ class RecordBackendImageEdit extends RecordBackend {
         if (empty($value['size']) || !empty($value['token']) || !empty($value['temporary'])) return '';
         $fieldId = (int)($colDef['field_id'] ?? 0);
         if ($fieldId < 1) return '';
+        if ($fileLanguageId !== null && !$this->backend->access()->languageWrite($fileLanguageId)) return '';
         $mode = $this->imageEdit->mode($colDef, (array)$value, $id, $fileLanguageId);
         if ($mode === null) return '';
         $url = 'Record/record_image_edit.php?id=' . $id . '&field_id=' . $fieldId

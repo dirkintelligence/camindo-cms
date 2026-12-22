@@ -194,20 +194,20 @@ class AuditDiff {
      * @param int  $truncate       truncate values from this many characters (0 = never); truncated
      *                             changes carry truncated = true
      * @param bool  $maskEncrypted  encrypted values only as "[encrypted]" (ApiContext::maskProtected())
-     * @param array $maskFields     further protected fields: name => placeholder
-     *                              (ApiContext::maskedFields() of the area, e.g. details.personal)
+     * @param \Closure|null $mask    further protected fields: fn(string $key): ?string returns
+     *                              the placeholder (ApiContext::auditMask(), e.g. details.personal)
      */
-    public function plainChanges(array $changes, int $truncate = 0, bool $maskEncrypted = false, array $maskFields = []): array
+    public function plainChanges(array $changes, int $truncate = 0, bool $maskEncrypted = false, ?\Closure $mask = null): array
     {
         $list = [];
         foreach ($changes as $change) {
             $type = (string)($change['t'] ?? 'text');
             $before = (string)($change['b'] ?? '');
             $after = (string)($change['a'] ?? '');
-            $field = (string)($change['k'] ?? '');
-            if ($field !== '' && isset($maskFields[$field]) && $type !== 'password') {
-                $before = $before === '' ? '' : (string)$maskFields[$field];
-                $after = $after === '' ? '' : (string)$maskFields[$field];
+            $placeholder = ($mask !== null && $type !== 'password') ? $mask((string)($change['k'] ?? '')) : null;
+            if ($placeholder !== null) {
+                $before = $before === '' ? '' : $placeholder;
+                $after = $after === '' ? '' : $placeholder;
             }
             elseif ($type === 'password') {
                 $before = $before === '' ? '' : '***';

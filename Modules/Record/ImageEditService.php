@@ -96,8 +96,9 @@ class ImageEditService
     // Loading and checks
 
     /**
-     * Record, field and file with all checks: read right (write right with $write),
-     * file field of the area, editing possible. The edit lock is checked by the callers
+     * Record, field and file with all checks: the same rights as for the input mask
+     * (RecordService::loadForAction(): area, with $write also the status; plus the
+     * language of the file), file field of the area, editing possible. The edit lock is checked by the callers
      * (lockConflict(), lockHeld()).
      *
      * @param int      $id              productive record
@@ -111,13 +112,13 @@ class ImageEditService
     public function load(int $id, int $fieldId, ?int $fileLanguageId, bool $write): ?array
     {
         $lang = $fileLanguageId;
-        if ($id < 1 || $fieldId < 1 || !$data = $this->record->load($id)) {
+        if ($id < 1 || $fieldId < 1) {
             $this->cms->error($this->cms->snippet('record.error_image_edit_unsupported'));
             return null;
         }
+        if (!$data = $this->service->loadForAction($id, $write ? 'edit' : 'read')) return null;
         $areaId = (int)$data['area_id'];
-        $ownerId = isset($data['owner_id']) ? (int)$data['owner_id'] : null;
-        if (!empty($data['tmp']) || !$this->access->areaRead($areaId) || ($write && !$this->access->areaWrite($areaId, $ownerId))) {
+        if ($lang !== null && !($write ? $this->access->languageWrite($lang) : $this->access->languageRead($lang))) {
             $this->cms->error($this->cms->snippet('error_access_denied'));
             return null;
         }
@@ -336,6 +337,12 @@ class ImageEditService
      */
     public function saveEdit(array $target, array $edit): bool
     {
+        return $this->record->logged((int)$target['id'], fn() => $this->storeEdit($target, $edit));
+    }
+
+    /** saveEdit() without the entry in the audit log */
+    private function storeEdit(array $target, array $edit): bool
+    {
         $this->watermarkWarning = '';
         $id = $target['id'];
         $fieldId = $target['fieldId'];
@@ -417,6 +424,12 @@ class ImageEditService
      * thumbnail and generate it anew.
      */
     public function saveCrop(array $target, ?array $crop): bool
+    {
+        return $this->record->logged((int)$target['id'], fn() => $this->storeCrop($target, $crop));
+    }
+
+    /** saveCrop() without the entry in the audit log */
+    private function storeCrop(array $target, ?array $crop): bool
     {
         $fileData = json_decode((string)($target['row']['data'] ?? ''), true);
         $fileData = is_array($fileData) ? $fileData : [];

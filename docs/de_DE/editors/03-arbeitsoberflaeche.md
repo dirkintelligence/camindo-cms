@@ -203,7 +203,8 @@ aber eine tägliche [Zusammenfassung per E-Mail](#nachrichten-per-e-mail-zusamme
 
 - „Posteingang“ und „Postausgang“ stehen auf eigenen Reitern.
 - Nachrichten lassen sich als gelesen/ungelesen und als wichtig markieren,
-  beantworten und weiterleiten.
+  beantworten und weiterleiten. ***Bearbeiten*** kann eine Nachricht nur ihr Absender,
+  im „Postausgang“.
 - ***Nachricht zu einem Datensatz:*** In der Detailansicht eines Datensatzes finden
   Sie im Menü ![more_vert](../_/more_vert.svg) den Eintrag „Nachricht“. Die Nachricht
   trägt dann einen Verweis auf den Datensatz – praktisch für Rückfragen oder

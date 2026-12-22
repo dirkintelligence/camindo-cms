@@ -28,7 +28,11 @@
  * Protected are fields of type encrypted (ENCRYPTED_PLACEHOLDER) and fields with the
  * flag "contains personal data" (details.personal, PERSONAL_PLACEHOLDER) - see
  * Field::isPersonal(); a thumbnail field inherits the flag of its upload field. Of a
- * masked file only the file name is replaced, size and type remain.
+ * masked file only the file name is replaced, size and type remain. A slug field counts
+ * as protected if the default field of its area is (the slug is made from it).
+ * In the change history (auditMask()) every value whose field is not a known,
+ * unprotected field of the area is masked as well - a renamed or purged field, a record
+ * moved from another area. The IP address of an entry is left out.
  * Only the output is masked - reading and saving inside work with the real values.
  * Sending the placeholder back leaves the stored value unchanged (RecordApi,
  * DatasetWriter). Searching by the value of an encrypted field still works (comparison
@@ -64,6 +68,10 @@ class ApiContext
      */
     public const PERSONAL_PLACEHOLDER = '[personal data]';
 
+    /** Fields of a backend user whose changes auditMask() lets through */
+    private const AUDIT_ADMIN_FIELDS = ['admin_id', 'status_id', 'group_id', 'deleted', 'second_factor',
+        'created_at', 'created_by', 'changed_at', 'changed_by'];
+
     private string $channel = '';
     private bool $attached = false;
     private bool $maskProtected = false;
@@ -74,6 +82,9 @@ class ApiContext
 
     /** area_id => [name => placeholder, '' => placeholder of the default field or ''] */
     private array $protectedCache = [];
+
+    /** area_id => [name => true] of all fields, filled with $protectedCache */
+    private array $fieldNames = [];
 
     public function __construct(
         private Cms $cms,
@@ -115,6 +126,7 @@ class ApiContext
         $this->maskProtected = false;
         $this->fieldCache = [];
         $this->protectedCache = [];
+        $this->fieldNames = [];
         $this->auditLog->setContext('');
     }
 
@@ -158,7 +170,10 @@ class ApiContext
         if ($parentColDef === null && (string)($colDef['display_type'] ?? '') === 'thumbnail') {
             $parentColDef = $this->fieldById((int)($colDef['parent_field_id'] ?? 0));
         }
-        return Field::isPersonal($colDef, $parentColDef);
+        if (Field::isPersonal($colDef, $parentColDef)) return true;
+        // the slug repeats the default field ("jane-doe")
+        return (string)($colDef['name'] ?? '') === 'slug'
+            && isset($this->maskedFields((int)($colDef['area_id'] ?? 0))['']);
     }
 
     /** Placeholder for a protected field: encrypted or personal data */
@@ -186,8 +201,9 @@ class ApiContext
     /**
      * The protected fields of an area while masking: name => placeholder. The key ''
      * carries the placeholder of the default field (label of a record), if it is
-     * protected. Empty without maskProtected(). For values that only carry the field
-     * name (audit entries, AuditDiff::plainChanges()).
+     * protected; then the slug field is included too. Fields in the trash count as well
+     * (their values are still in the history). Empty without maskProtected(). For values
+     * that only carry the field name (audit entries, auditMask()).
      */
     public function maskedFields(int $areaId): array
     {
@@ -196,7 +212,7 @@ class ApiContext
         $rows = [];
         $this->db->pushResult();
         try {
-            $this->db->query("SELECT * FROM `field` WHERE `area_id` = ? AND `deleted` = 0", 'i', [$areaId]);
+            $this->db->query("SELECT * FROM `field` WHERE `area_id` = ?", 'i', [$areaId]);
             while ($row = $this->db->fetch()) {
                 $rows[(int)$row['field_id']] = $row;
                 $this->fieldCache[(int)$row['field_id']] = $row;
@@ -206,16 +222,57 @@ class ApiContext
             $this->db->popResult();
         }
         $fields = [];
+        $names = [];
         foreach ($rows as $row) {
+            $names[(string)$row['name']] = true;
             $parent = $rows[(int)($row['parent_field_id'] ?? 0)] ?? null;
-            if (!$this->isMasked($row, $parent)) continue;
+            if (!Field::isPersonal($row, $parent)) continue;
             $fields[(string)$row['name']] = $this->placeholder($row);
-            // BIT column: "\x00" / "\x01" from Database::fetch()
-            $default = $row['default_field'] ?? 0;
-            if (is_string($default) && strlen($default) === 1 && ord($default) < 2) $default = ord($default);
-            if ((int)$default === 1) $fields[''] = $this->placeholder($row);
+            if ($this->bit($row['default_field'] ?? 0) && !$this->bit($row['deleted'] ?? 0)) $fields[''] = $this->placeholder($row);
         }
+        if (isset($fields[''], $names['slug'])) $fields['slug'] ??= self::PERSONAL_PLACEHOLDER;
+        $this->fieldNames[$areaId] = $names;
         return $this->protectedCache[$areaId] = $fields;
+    }
+
+    /** BIT column: "\x00" / "\x01" from Database::fetch() or a number */
+    private function bit(mixed $value): bool
+    {
+        if (is_string($value) && strlen($value) === 1 && ord($value) < 2) return ord($value) === 1;
+        return (int)$value === 1;
+    }
+
+    /**
+     * Masking of the change history (AuditDiff::plainChanges()): a function that returns
+     * the placeholder for a changed field or null (value may go out). null without
+     * maskProtected().
+     *
+     *     record    protected fields of the area; also every field the area does not
+     *               know (any more) - the entry does not say whether it was protected
+     *     admin     everything except status, group and times (name, email, settings)
+     *     ai_chat   the names of transferred files
+     *
+     * @param string $objectType  audit_log.object_type
+     * @param int    $areaId      area of the record (0 = unknown: only the meta fields go out)
+     */
+    public function auditMask(string $objectType, int $areaId): ?\Closure
+    {
+        if (!$this->maskProtected) return null;
+        // multilingual fields are logged per language: "{name}@{code}" (Record::auditSnapshot())
+        $name = fn(string $key): string => explode('@', $key, 2)[0];
+        if ($objectType === 'record') {
+            $masked = $this->maskedFields($areaId);
+            $known = $this->fieldNames[$areaId] ?? [];
+            return fn(string $key): ?string => $masked[$name($key)]
+                ?? (isset($known[$name($key)]) || isset($this->cms->schema[$name($key)]) ? null : self::PERSONAL_PLACEHOLDER);
+        }
+        if ($objectType === 'admin') {
+            return fn(string $key): ?string => in_array($name($key), self::AUDIT_ADMIN_FIELDS, true) ? null : self::PERSONAL_PLACEHOLDER;
+        }
+        if ($objectType === 'ai_chat') {
+            return fn(string $key): ?string => $name($key) === 'file' ? self::PERSONAL_PLACEHOLDER : null;
+        }
+        return null;
     }
 
     /** Placeholder for the label of a record of this area (default field protected) or null */
