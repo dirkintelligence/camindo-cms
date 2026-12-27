@@ -206,7 +206,10 @@ abstract class Dataset {
         }
         foreach ($schema as $name => $colDef) {
             $type = $colDef['type'] ?? 'text';
-            if (in_array($type, $this->cms->arrayTypes, true)) {
+            if ($type === 'json') {
+                $default = $this->jsonDefault($colDef);
+            }
+            elseif (in_array($type, $this->cms->arrayTypes, true)) {
                 $default = [];
                 if (!empty($colDef['default'])) {
                     // Each line in the default value represents a selectable option
@@ -274,6 +277,20 @@ abstract class Dataset {
             return $displayType === 'select' ? trim((string)preg_split('/\R/', $default)[0]) : '';
         }
         return $default;
+    }
+
+    /**
+     * Default of a json field (checkbox, multiselect, sortable). The lines of the default
+     * are the options; only the first one is preselected. An empty first line
+     * means: no preselection. Applies to init() and save(), like scalarDefault().
+     *
+     * @return string[]  the first option or an empty array
+     */
+    protected function jsonDefault(array $colDef): array
+    {
+        // not trimmed: the value must match the option of the mask exactly
+        $first = (string)preg_split('/(\r\n|\r|\n)/', (string)($colDef['default'] ?? ''))[0];
+        return trim($first) === '' ? [] : [$first];
     }
 
     /** check() is running: save() aborts after the check */
@@ -683,6 +700,10 @@ abstract class Dataset {
                     if (in_array($name, $stagedFields, true)) continue;
                     if (array_key_exists($name, $data)) continue;
                     $type = $colDef['type'] ?? 'text';
+                    if ($type === 'json') {
+                        $data[$name] = $this->jsonDefault($colDef);
+                        continue;
+                    }
                     $default = in_array($type, $this->cms->arrayTypes, true) ? ($colDef['default'] ?? '') : $this->scalarDefault($colDef);
                     if (in_array($type, $this->cms->dateTypes, true)
                         && preg_match($this->dateExpression, $default, $matches)) {

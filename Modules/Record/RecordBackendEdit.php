@@ -600,6 +600,8 @@ class RecordBackendEdit extends RecordBackend {
             }
             elseif ($isSelectType) {
                 $values = preg_split('/(\r\n|\r|\n)/', (string)($colDef['default'] ?? ''));
+                // json: an empty line only means "no preselection", it is not an option
+                if ($type === 'json') $values = array_filter($values, fn($v) => trim($v) !== '');
                 $options = array_combine($values, $values);
             }
 
@@ -1262,8 +1264,11 @@ class RecordBackendEdit extends RecordBackend {
                     $isEmpty = is_array($value) ? empty($value) : ((string)$value === '');
                     $values[$languageId] = $isEmpty ? $value : $this->_editFormatValue($type, $displayType, $value);
                 }
-                elseif (!is_array($current) && $languageId === $primaryId) {
-                    // 3. single value (cache of the primary language / default)
+                elseif ($languageId === $primaryId
+                    && (!is_array($current) || ($type === 'json' && $this->function === 'create'))
+                ) {
+                    // 3. single value (cache of the primary language / default;
+                    // json: the default is an array)
                     // (create: only dates are formatted, see _editFormatDefaultDates())
                     $values[$languageId] = ($this->function === 'create' && !in_array($type, $this->cms->dateTypes, true))
                         ? $current

@@ -322,6 +322,8 @@ class RecordBackendBatch extends RecordBackendEdit {
                 && !in_array($type, $this->cms->relationTypes, true)) {
                 // each line of the default value is one choice
                 $values = preg_split('/(\r\n|\r|\n)/', (string)($colDef['default'] ?? ''));
+                // json: an empty line only means "no preselection", it is not an option
+                if ($type === 'json') $values = array_filter($values, fn($v) => trim($v) !== '');
                 $options = array_combine($values, $values);
             }
             if (in_array($name, RecordBatch::TREE_FIELDS, true)) {
