@@ -199,6 +199,10 @@ class MediaAccess {
             '# Instanz ' . $instanceId . ': Zugriff nur über ihre Domains und die der Instanzen, die sie lesen.',
             '<IfModule mod_rewrite.c>',
             'RewriteEngine On',
+            // Without RewriteBase, Apache prefixes the relative target of the rule for
+            // speaking file names with the file system path. On hosts where that is not
+            // below DOCUMENT_ROOT (symlinked home directories, e.g. IONOS) this gives a 404.
+            'RewriteBase ' . rtrim((string)$this->config->get('paths.media'), '/') . '/' . $instanceId . '/',
         ];
         if (empty($patterns)) {
             // No domain known -> nobody may access directly
